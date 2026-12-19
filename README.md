@@ -1,0 +1,110 @@
+# Stock research from public filings
+
+A small stock research app that runs on your own machine. It reads US companies' SEC filings and builds four pages from them:
+
+- **Insights** (`/insights`): stocks grouped by theme. Each card shows the price, a one-year chart, P/E, free cash flow yield and revenue growth.
+- **Earnings** (`/earnings`): a week-by-week calendar of when companies report, what they reported, and when they report next.
+- **Analysis** (`/stock`): ratios, 14 charts with quarterly, trailing-twelve-month and annual views, and an AI-written company overview with a bull and bear case. Every claim in the overview links to a quote from the 10-K.
+- **Valuation** (`/`): a discounted cash flow model with bear, base and bull scenarios. The discount rate is estimated automatically. You can also ask questions of the latest 10-K and get answers with quotes.
+
+Most of the data is free: SEC EDGAR for financials and filings, Yahoo Finance for prices, and the US Treasury for the risk-free rate. API keys are optional. One adds the AI features, another adds analyst forecasts to the earnings calendar.
+
+Not investment advice.
+
+## Running it
+
+Needs Python 3.12 or later.
+
+```
+pip install -r requirements.txt
+python server.py
+```
+
+Then open http://localhost:8000.
+
+Optional settings, as environment variables:
+
+| Variable | What it does |
+|---|---|
+| `GEMINI_API_KEY` | Turns on the AI overview and filing questions, using Google's free tier. |
+| `ANTHROPIC_API_KEY` | The same, using Claude. If both keys are set, Claude is used. |
+| `LLM_PROVIDER` | `claude` or `gemini`, to choose explicitly. |
+| `GEMINI_MODEL` | Defaults to `gemini-3.5-flash-lite`. |
+| `FINNHUB_API_KEY` | Upcoming earnings dates and analyst EPS forecasts from Finnhub (free plan). Without it, dates are estimated from filings. |
+| `SEC_USER_AGENT` | The SEC asks clients to identify themselves: `"your-app your@email"`. |
+
+There are command-line versions too:
+
+```
+python main.py KO                      # DCF valuation in the terminal
+python filing.py AAPL What drove services revenue?
+```
+
+Run the tests with `python -m pytest`. They use fake clients and never call a paid API.
+
+## How it works, and why
+
+### Quarters from year-to-date figures
+
+10-Q cash flow statements give year-to-date totals only (3, 6 and 9 months), and the 10-K gives the full year. So each quarter is the difference between consecutive year-to-date figures, and the fourth quarter is the full year minus nine months. Companies on 52/53-week years, such as Costco and PepsiCo, have one 16-week quarter. That's why a quarter may run up to 120 days, and why the trailing-twelve-month check looks for no gap between quarters rather than a fixed span.
+
+### Recent share counts only
+
+Some companies with several share classes stopped reporting a single cover-page share count years ago; Visa's last one is from 2010. An old count understates market value, so counts more than about a year old are ignored and the affected ratios show "—".
+
+### Discount rate from CAPM
+
+The risk-free rate is the 10-year Treasury yield. Beta comes from two years of weekly prices against the S&P 500, with the Blume adjustment. The equity risk premium is 5%. Equity is weighted at market value and debt at book value. If market data can't be fetched, the rate falls back to 9%, and the page says so.
+
+### The model reads the whole 10-K
+
+A 10-K is about 60,000 tokens, well within current context windows, so the AI gets the whole filing instead of passages picked by a search step. No answer depends on that search finding the right passage. Retrieval would matter for questions across many filings at once.
+
+### Quotes checked against the filing
+
+Claude's citations come from the source document itself. Gemini has no such feature, so it's asked to copy supporting passages word for word, and the code keeps only quotes it can find in the filing text, ignoring case, spacing and table separators. The page never shows a misquoted or invented passage.
+
+### Earnings dates from 8-K filings
+
+Companies file an 8-K, item 2.02, as they release results, so the filing's timestamp gives the release date and whether it came before the open or after the close. Several real habits needed handling, and each has a test:
+- PepsiCo files the evening before its morning release.
+- Meta's filing was dated by a deal announced two days before its results.
+- AbbVie and Goldman Sachs file early updates days after a quarter ends, before their real results.
+
+The next date is estimated as 52 weeks after the matching release a year earlier, which lands on the same weekday.
+
+### Finnhub dates
+
+Finnhub's free plan returns at most 1,500 rows per call and keeps the latest dates, so the calendar is fetched a week at a time. Its projected, unannounced dates ran exactly one day early in testing:
+- 22 of 28 companies sat a day before their usual weekday.
+- Its past entry for Nike said December 16 for a December 17 release.
+
+So a Finnhub date one day before the pattern is treated as a projection: the estimate stays, and Finnhub's analyst forecast is kept. The morning or evening session always comes from the company's own filing history. The API key goes in a request header, so it never appears in a URL or log.
+
+### No web framework
+
+The server is Python's built-in `http.server` with one handler per page, and each page is a single HTML file with no build step. For a personal tool with a handful of routes, that's less to install and less to break.
+
+## Limits
+
+- Companies that file under IFRS (most foreign companies, which file a 20-F) have no data here.
+- Visa has no usable share count in SEC data, so its valuation ratios are blank.
+- ExxonMobil's new holding company hasn't filed an annual report yet, so its trailing figures are blank until it does.
+- Upcoming earnings dates are estimates unless Finnhub has what looks like an announced date. The page marks which is which.
+- Prices come from an unofficial Yahoo Finance endpoint, which can change without notice.
+- The theme list is fixed, in `themes.json`.
+- Each filing question stands alone; there's no follow-up memory yet.
+
+## Layout
+
+| File | Contents |
+|---|---|
+| `server.py` | Web server, routes and caching |
+| `edgar.py` | SEC EDGAR: ticker lookup, financial facts, filing lists, cash and debt |
+| `stock.py` | Quarterly, trailing and annual series, and the ratio summary |
+| `earnings.py` | Release dates from 8-Ks, next-date estimates, Finnhub calendar |
+| `filing.py` | 10-K download and text extraction, AI questions and overviews, quote checking |
+| `dcf.py`, `main.py`, `wacc.py`, `price.py` | Valuation model, CLI, discount rate, prices and Treasury yield |
+| `*.html` | The four pages |
+| `test_dcf.py` | Tests |
+| `feature-spec.md` | Original feature research and scope |
