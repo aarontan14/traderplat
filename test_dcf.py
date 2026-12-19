@@ -515,7 +515,8 @@ def test_gemini_answer_is_parsed_and_unfounded_quotes_are_dropped(monkeypatch):
 
     filing = {"name": "APPLE INC", "filed": "2026-11-03", "text": "Total net sales | $ | 478,834"}
     result = ask(filing, "Revenue?", NS(models=FakeModels()))
-    assert result["parts"] == [{"text": "Net sales were $478.8B.", "quotes": ["Total net sales | $ | 478,834"]}]
+    assert result["parts"] == [{"text": "Net sales were $478.8B.", "quotes": ["Total net sales | $ | 478,834"],
+                                "dropped": ["Made-up line here"]}]
     assert "478,834" in sent["contents"][0] and sent["contents"][1] == "Revenue?"
     assert result["usage"]["input"] == 60000 and result["provider"] == "gemini"
 
@@ -736,3 +737,21 @@ def test_finnhub_calendar_is_fetched_once_however_many_requests_arrive(monkeypat
     server._calendar.clear(); calls.clear()
     assert server.upcoming() == ({}, "Finnhub rate limit reached") and server.upcoming()[1] == "Finnhub rate limit reached"
     assert len(calls) == 1
+
+
+def test_eval_grader_finds_a_figure_in_any_common_unit():
+    from eval_quotes import declined, matches_figure
+    truth = 391_035_000_000.0
+    assert matches_figure("Total net sales were $391,035 million.", truth)
+    assert matches_figure("Net sales reached $391.0 billion in fiscal 2026.", truth)
+    assert matches_figure("Total net sales | 391,035 | 383,285", truth)  # a bare table figure, in millions
+    assert matches_figure("cash used in operating activities of $(42,012) million", -42_012e6)
+    assert not matches_figure("Net sales were $383,285 million.", truth)  # last year's figure
+    assert not matches_figure("Net sales rose 2% in 2026.", truth)
+
+
+def test_eval_grader_recognises_a_declined_answer():
+    from eval_quotes import declined
+    assert declined("The filing doesn't mention the CEO's favourite team.")
+    assert declined("This information is not disclosed in the 10-K.")
+    assert not declined("The CEO supports the Lakers.")

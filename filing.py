@@ -145,8 +145,11 @@ def _ask_gemini(filing: dict, question: str, client=None) -> dict:
                 "sentences or table rows from the filing that support it, word for word, into its quotes.",
                 "response_mime_type": "application/json", "response_json_schema": GEMINI_SCHEMA},
     )
-    parts = [{"text": p["text"], "quotes": verified_quotes(p["quotes"], filing["text"])}
-             for p in json.loads(response.text)["parts"]]
+    parts = []
+    for p in json.loads(response.text)["parts"]:
+        kept = verified_quotes(p["quotes"], filing["text"])
+        # Dropped quotes are kept for measurement (eval_quotes.py); the page shows only verified ones.
+        parts.append({"text": p["text"], "quotes": kept, "dropped": [q for q in p["quotes"] if q not in kept]})
     u = response.usage_metadata
     return {"parts": parts, "usage": {"input": u.prompt_token_count or 0,
                                       "cache_read": u.cached_content_token_count or 0, "cache_write": 0}}
