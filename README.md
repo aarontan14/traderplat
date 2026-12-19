@@ -1,8 +1,9 @@
 # Stock research from public filings
 
-A small stock research app that runs on your own machine. It reads US companies' SEC filings and builds four pages from them:
+A small stock research app that runs on your own machine. It reads US companies' SEC filings and builds five pages from them:
 
 - **Insights** (`/insights`): stocks grouped by theme. Each card shows the price, a one-year chart, P/E, free cash flow yield and revenue growth.
+- **Screener** (`/screener`): every US company that files a 10-K, filtered on revenue, growth, margins and net cash. The top 50 results also get market cap, P/E and FCF yield.
 - **Earnings** (`/earnings`): a week-by-week calendar of when companies report, what they reported, and when they report next.
 - **Analysis** (`/stock`): ratios, 14 charts with quarterly, trailing-twelve-month and annual views, and an AI-written company overview with a bull and bear case. Every claim in the overview links to a quote from the 10-K.
 - **Valuation** (`/`): a discounted cash flow model with bear, base and bull scenarios. The discount rate is estimated automatically. You can also ask questions of the latest 10-K and get answers with quotes.
@@ -81,6 +82,10 @@ Finnhub's free plan returns at most 1,500 rows per call and keeps the latest dat
 
 So a Finnhub date one day before the pattern is treated as a projection: the estimate stays, and Finnhub's analyst forecast is kept. The morning or evening session always comes from the company's own filing history. The API key goes in a request header, so it never appears in a URL or log.
 
+### A whole-market screen in about 40 requests
+
+The SEC's "frames" endpoint returns one figure, such as revenue for calendar 2025, for every filer at once. About 40 of those calls (each metric's alternative tags, for four years and two balance-sheet dates) give the screen about 4,000 companies in roughly 10 seconds, and the server keeps the result for 12 hours. The browser does the filtering, so changing a filter is instant. There's no free bulk price feed, so prices are fetched only for the 50 rows on screen.
+
 ### No web framework
 
 The server is Python's built-in `http.server` with one handler per page, and each page is a single HTML file with no build step. For a personal tool with a handful of routes, that's less to install and less to break.
@@ -88,6 +93,7 @@ The server is Python's built-in `http.server` with one handler per page, and eac
 ## Limits
 
 - Companies that file under IFRS (most foreign companies, which file a 20-F) have no data here.
+- The screener's market cap, P/E and FCF yield are blank for companies with several share classes, such as Alphabet and Meta, because their cover pages give no single share count. Its free cash flow means little for banks and insurers.
 - Visa has no usable share count in SEC data, so its valuation ratios are blank.
 - ExxonMobil's new holding company hasn't filed an annual report yet, so its trailing figures are blank until it does.
 - Upcoming earnings dates are estimates unless Finnhub has what looks like an announced date. The page marks which is which.
@@ -102,9 +108,10 @@ The server is Python's built-in `http.server` with one handler per page, and eac
 | `server.py` | Web server, routes and caching |
 | `edgar.py` | SEC EDGAR: ticker lookup, financial facts, filing lists, cash and debt |
 | `stock.py` | Quarterly, trailing and annual series, and the ratio summary |
+| `screener.py` | Whole-market screen from SEC frames |
 | `earnings.py` | Release dates from 8-Ks, next-date estimates, Finnhub calendar |
 | `filing.py` | 10-K download and text extraction, AI questions and overviews, quote checking |
 | `dcf.py`, `main.py`, `wacc.py`, `price.py` | Valuation model, CLI, discount rate, prices and Treasury yield |
-| `*.html` | The four pages |
+| `*.html` | The pages |
 | `test_dcf.py` | Tests |
 | `feature-spec.md` | Original feature research and scope |
