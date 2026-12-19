@@ -5,7 +5,7 @@ A small stock research app that runs on your own machine. It reads US companies'
 - **Insights** (`/insights`): stocks grouped by theme. Each card shows the price, a one-year chart, P/E, free cash flow yield and revenue growth.
 - **Screener** (`/screener`): every US company that files a 10-K, filtered on revenue, growth, margins and net cash. The top 50 results also get market cap, P/E and FCF yield.
 - **Earnings** (`/earnings`): a week-by-week calendar of when companies report, what they reported, and when they report next.
-- **Analysis** (`/stock`): ratios, 14 charts with quarterly, trailing-twelve-month and annual views, and an AI-written company overview with a bull and bear case. Every claim in the overview links to a quote from the 10-K.
+- **Analysis** (`/stock`): ratios, a daily candlestick chart with volume and 50- and 200-day averages, 14 charts with quarterly, trailing-twelve-month and annual views, and an AI-written company overview with a bull and bear case. Every claim in the overview links to a quote from the 10-K.
 - **Valuation** (`/`): a discounted cash flow model with bear, base and bull scenarios. The discount rate is estimated automatically. You can also ask questions of the latest 10-K and get answers with quotes.
 
 Most of the data is free: SEC EDGAR for financials and filings, Yahoo Finance for prices, and the US Treasury for the risk-free rate. API keys are optional. One adds the AI features, another adds analyst forecasts to the earnings calendar.
@@ -59,11 +59,13 @@ The risk-free rate is the 10-year Treasury yield. Beta comes from two years of w
 
 ### The model reads the whole 10-K
 
-A 10-K is about 60,000 tokens, well within current context windows, so the AI gets the whole filing instead of passages picked by a search step. No answer depends on that search finding the right passage. Retrieval would matter for questions across many filings at once.
+Most 10-Ks are 50,000 to 150,000 tokens, well within current context windows, so the AI gets the whole filing instead of passages picked by a search step. No answer depends on that search finding the right passage. Retrieval would matter for questions across many filings at once, or for the biggest filings: JPMorgan's 10-K is about 300,000 tokens, more than Gemini's free tier accepts in a minute.
 
 ### Quotes checked against the filing
 
 Claude's citations come from the source document itself. Gemini has no such feature, so it's asked to copy supporting passages word for word, and the code keeps only quotes it can find in the filing text, ignoring case, spacing and table separators. The page never shows a misquoted or invented passage.
+
+`python eval_quotes.py` measures this. It asks five companies' 10-Ks for revenue, net income and operating cash flow, grades the answers against the SEC's structured data, and adds one question no 10-K can answer. On Gemini 3.5 Flash-Lite (December 2026), all 12 figure answers were right, all 4 unanswerable questions were declined, and all 14 quotes were found in the filings. JPMorgan's four questions failed on the free tier's token limit. These are easy questions with answers in the main tables, so a perfect score says the checking works, not that harder questions would go as well.
 
 ### Earnings dates from 8-K filings
 
@@ -113,5 +115,7 @@ The server is Python's built-in `http.server` with one handler per page, and eac
 | `filing.py` | 10-K download and text extraction, AI questions and overviews, quote checking |
 | `dcf.py`, `main.py`, `wacc.py`, `price.py` | Valuation model, CLI, discount rate, prices and Treasury yield |
 | `*.html` | The pages |
+| `static/lightweight-charts.js` | TradingView's Lightweight Charts 5.4.0 (Apache-2.0), for the candlestick chart |
+| `eval_quotes.py` | Measures filing-chat accuracy and quote checking |
 | `test_dcf.py` | Tests |
 | `feature-spec.md` | Original feature research and scope |
