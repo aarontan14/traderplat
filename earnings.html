@@ -1,0 +1,188 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Earnings</title>
+<style>
+  :root {
+    --page: #f9f9f9; --surface: #ffffff; --ink: #191919; --ink-2: #666666;
+    --border: rgba(11,11,11,0.10); --accent: #2370cd; --good: #006c10; --bad: #d03b3b;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --page: #0b0b0b; --surface: #191919; --ink: #efefef; --ink-2: #9c9c9c;
+      --border: rgba(255,255,255,0.10); --accent: #519ced; --good: #0aac23; --bad: #eb6263;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--page); color: var(--ink);
+         font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  main { max-width: 1200px; margin: 0 auto; padding: 24px 20px 48px; }
+  h1 { font-size: 20px; margin: 0 0 4px; }
+  h2 { font-size: 13px; margin: 0 0 8px; }
+  nav { display: flex; gap: 16px; margin-bottom: 16px; font-size: 13px; }
+  nav a { color: var(--ink-2); text-decoration: none; padding-bottom: 4px; }
+  nav a.on { color: var(--ink); font-weight: 600; border-bottom: 2px solid var(--accent); }
+  a { color: var(--accent); }
+  .sub { color: var(--ink-2); margin: 0 0 16px; }
+  .muted { color: var(--ink-2); font-size: 12px; }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }
+  .chips button, .weeknav button { font: inherit; font-weight: 500; color: var(--ink-2); background: var(--surface);
+          border: 1px solid var(--border); border-radius: 999px; padding: 6px 14px; cursor: pointer; }
+  .chips button[aria-pressed=true] { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .weeknav { display: flex; align-items: center; gap: 8px; margin: 8px 0 12px; flex-wrap: wrap; }
+  .weeknav strong { min-width: 220px; text-align: center; }
+  .week { display: grid; grid-template-columns: repeat(5, 1fr); gap: 10px; }
+  .day { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 10px; min-height: 140px; }
+  .day.today { border-color: var(--accent); }
+  .day h2 { display: flex; justify-content: space-between; }
+  .day h2 span { color: var(--ink-2); font-weight: 500; }
+  .session { font-size: 11px; text-transform: uppercase; letter-spacing: .04em; color: var(--ink-2); margin: 8px 0 4px; }
+  .ev { display: block; text-decoration: none; color: inherit; border: 1px solid var(--border); border-radius: 8px;
+        padding: 6px 8px; margin-bottom: 6px; font-size: 12px; }
+  .ev:hover { border-color: var(--accent); }
+  .ev b { font-size: 13px; }
+  .ev .name { color: var(--ink-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; display: block; }
+  .tag { font-size: 10px; font-weight: 600; text-transform: uppercase; color: var(--ink-2); border: 1px dashed var(--border);
+         border-radius: 4px; padding: 0 4px; margin-left: 4px; }
+  .up { color: var(--good); } .down { color: var(--bad); }
+  table { width: 100%; border-collapse: collapse; margin-top: 8px; font-size: 13px; font-variant-numeric: tabular-nums; }
+  th { text-align: left; font-size: 11px; font-weight: 600; color: var(--ink-2); text-transform: uppercase; letter-spacing: .04em; }
+  td, th { padding: 7px 8px; border-bottom: 1px solid var(--border); }
+  td.num, th.num { text-align: right; }
+  .card { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 14px; margin-top: 20px; overflow-x: auto; }
+  @media (max-width: 900px) { .week { grid-template-columns: 1fr; } .day { min-height: 0; } }
+</style>
+</head>
+<body>
+<main>
+  <h1>Earnings</h1>
+  <p class="sub">When each company reports, and what it reported. Past dates and results come from SEC filings.
+    Upcoming dates come from Finnhub when a key is set; it doesn't say which dates companies have confirmed.
+    Otherwise they're estimated from each company's calendar a year earlier ("est."). Not investment advice.</p>
+  <nav><a href="/insights">Insights</a><a class="on" href="/earnings">Earnings</a><a href="/stock">Analysis</a><a href="/">Valuation (DCF)</a></nav>
+  <div class="chips" id="chips" role="group" aria-label="Theme"></div>
+  <p class="muted" id="status">Loading…</p>
+  <p class="muted" id="source"></p>
+  <div class="weeknav">
+    <button type="button" id="prev" aria-label="Previous week">‹</button>
+    <strong id="range"></strong>
+    <button type="button" id="next" aria-label="Next week">›</button>
+    <button type="button" id="today">This week</button>
+    <span class="muted" id="nextup"></span>
+  </div>
+  <div class="week" id="week"></div>
+  <div class="card">
+    <h2>Latest results and next dates</h2>
+    <table><thead><tr><th>Company</th><th>Last report</th><th>Quarter</th><th class="num">Revenue YoY</th>
+      <th class="num">EPS</th><th class="num">EPS YoY</th><th>Next report</th><th class="num">EPS forecast</th></tr></thead><tbody id="rows"></tbody></table>
+  </div>
+</main>
+<script>
+// Upcoming dates: Finnhub's when the server has a key, else estimates from SEC filings, tagged "est.".
+const DAY = 864e5, SESSIONS = ["before open", "during market", "after close"];
+const esc = s => String(s).replace(/[&<>"]/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
+const utc = s => Date.UTC(+s.slice(0, 4), +s.slice(5, 7) - 1, +s.slice(8, 10));  // date strings as UTC midnights
+const iso = t => new Date(t).toISOString().slice(0, 10);
+const label = (t, opts) => new Date(t).toLocaleDateString("en-GB", {timeZone: "UTC", ...opts});
+const monday = t => t - ((new Date(t).getUTCDay() + 6) % 7) * DAY;
+const pct = v => v == null ? "—" : `<span class="${v >= 0 ? "up" : "down"}">${v >= 0 ? "+" : ""}${(v * 100).toFixed(1)}%</span>`;
+const eps = v => v == null ? "—" : (v < 0 ? "−$" : "$") + Math.abs(v).toFixed(2);
+const tag = e => `<span class="tag">${e.estimated ? "est." : "Finnhub"}</span>`;
+const short = name => name.replace(/,? (INC|CORP|CO|COMPANY|CORPORATION|HOLDINGS|GROUP|PLC)\b.*$/i, "").replace(/ &$/, "");
+
+const now = new Date(), todayT = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate());
+// Weekends show the coming week, since nothing reports on Saturday or Sunday.
+const thisWeek = monday(todayT + ([0, 6].includes(new Date(todayT).getUTCDay()) ? 2 * DAY : 0));
+let week = thisWeek, themes = {}, theme = "All", data = {};
+
+function events() {
+  const tickers = theme === "All" ? Object.keys(data) : themes[theme].filter(t => data[t]);
+  const out = [];
+  for (const t of tickers) {
+    const d = data[t];
+    for (const r of d.reports) out.push({t, name: d.name, ...r});
+    if (d.next && !d.reports.some(r => r.date === d.next.date)) out.push({t, name: d.name, ...d.next, upcoming: true});
+  }
+  return out;
+}
+
+function renderWeek() {
+  document.getElementById("range").textContent =
+    `${label(week, {day: "numeric", month: "short"})} – ${label(week + 4 * DAY, {day: "numeric", month: "short", year: "numeric"})}`;
+  const all = events(), el = document.getElementById("week");
+  el.innerHTML = "";
+  for (let i = 0; i < 5; i++) {
+    const day = iso(week + i * DAY), evs = all.filter(e => e.date === day);
+    const box = document.createElement("div");
+    box.className = "day" + (utc(day) === todayT ? " today" : "");
+    let html = `<h2>${label(utc(day), {weekday: "short"})} <span>${label(utc(day), {day: "numeric", month: "short"})}</span></h2>`;
+    for (const s of SESSIONS) {
+      const these = evs.filter(e => e.time === s);
+      if (!these.length) continue;
+      html += `<div class="session">${s}</div>` + these.map(e => `<a class="ev" href="/stock?ticker=${e.t}">
+        <b>${e.t}</b>${e.upcoming ? tag(e) : ""}<span class="name">${esc(short(e.name))}</span>
+        ${e.upcoming ? (e.eps_estimate == null ? "" : `<span class="muted">EPS forecast ${eps(e.eps_estimate)}</span>`)
+          : e.quarter_end ? `Rev ${pct(e.revenue_yoy)} · EPS ${eps(e.eps)}`
+          : '<span class="muted">Figures when the quarterly report is filed</span>'}</a>`).join("");
+    }
+    box.innerHTML = html + (evs.length ? "" : '<p class="muted">No reports</p>');
+    el.append(box);
+  }
+  const soon = all.filter(e => e.upcoming && utc(e.date) >= todayT).sort((a, b) => a.date.localeCompare(b.date))[0];
+  const nextup = document.getElementById("nextup");
+  nextup.innerHTML = soon ? `Next: <a href="#" id="jump">${soon.t}, ${label(utc(soon.date), {weekday: "short", day: "numeric", month: "short"})}</a>${tag(soon)}` : "";
+  if (soon) document.getElementById("jump").onclick = e => { e.preventDefault(); week = monday(utc(soon.date)); renderWeek(); };
+}
+
+function renderTable() {
+  const tickers = theme === "All" ? Object.keys(data) : themes[theme].filter(t => data[t]);
+  const rows = tickers.map(t => data[t]).sort((a, b) => (a.next?.date ?? "9").localeCompare(b.next?.date ?? "9"));
+  document.getElementById("rows").innerHTML = rows.map(d => {
+    const r = d.reports[0] ?? {}, n = d.next;
+    return `<tr><td><a href="/stock?ticker=${d.ticker}"><b>${d.ticker}</b></a> <span class="muted">${esc(short(d.name))}</span></td>
+      <td>${r.date ? `${label(utc(r.date), {day: "numeric", month: "short", year: "numeric"})} <span class="muted">${r.time}</span>` : "—"}</td>
+      <td>${r.quarter_end ? label(utc(r.quarter_end), {month: "short", year: "numeric"}) : '<span class="muted">not filed yet</span>'}</td>
+      <td class="num">${pct(r.revenue_yoy)}</td><td class="num">${eps(r.eps)}</td><td class="num">${pct(r.eps_yoy)}</td>
+      <td>${n ? `${label(utc(n.date), {weekday: "short", day: "numeric", month: "short"})} <span class="muted">${n.time}</span>${tag(n)}` : "—"}</td>
+      <td class="num">${n?.eps_estimate == null ? "—" : eps(n.eps_estimate)}</td></tr>`;
+  }).join("");
+}
+
+const render = () => { renderWeek(); renderTable(); };
+document.getElementById("prev").onclick = () => { week -= 7 * DAY; renderWeek(); };
+document.getElementById("next").onclick = () => { week += 7 * DAY; renderWeek(); };
+document.getElementById("today").onclick = () => { week = thisWeek; renderWeek(); };
+
+fetch("/themes.json").then(r => r.json()).then(async t => {
+  themes = t;
+  const chips = document.getElementById("chips");
+  for (const name of ["All", ...Object.keys(themes)]) {
+    const b = document.createElement("button");
+    b.type = "button"; b.textContent = name; b.setAttribute("aria-pressed", name === theme);
+    b.onclick = () => { theme = name; chips.querySelectorAll("button").forEach(x => x.setAttribute("aria-pressed", x === b)); render(); };
+    chips.append(b);
+  }
+  const queue = [...new Set(Object.values(themes).flat())], total = queue.length, failed = [], status = document.getElementById("status");
+  let done = 0;
+  render();
+  // Six requests at a time: the server fetches each company's filings from the SEC, which limits request rates.
+  await Promise.all(Array.from({length: 6}, async () => {
+    for (let tk; (tk = queue.shift()); ) {
+      const d = await fetch("/api/earnings?ticker=" + tk).then(r => r.json()).catch(() => ({error: "unreachable"}));
+      if (d.error) failed.push(tk); else data[tk] = d;
+      status.textContent = `Loading ${++done} of ${total}…`;
+      render();
+    }
+  }));
+  const note = Object.values(data)[0]?.calendar_note;
+  document.getElementById("source").textContent = note === "Finnhub" ? "Upcoming dates and forecasts: Finnhub."
+    : note === "no key" ? "Upcoming dates are estimates: set FINNHUB_API_KEY for Finnhub's calendar."
+    : note ? `${note}: upcoming dates are estimates for now.` : "";
+  status.textContent = failed.length ? `Couldn't load: ${failed.join(", ")}.` : "";
+  status.hidden = !failed.length;
+});
+</script>
+</body>
+</html>

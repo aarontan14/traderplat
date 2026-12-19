@@ -1,0 +1,738 @@
+import pytest
+import requests
+
+
+@pytest.fixture(autouse=True)
+def no_ai_keys(monkeypatch):
+    """Tests use fakes; the developer's real keys must not change which provider or data source they exercise."""
+    for k in ("LLM_PROVIDER", "GEMINI_API_KEY", "GOOGLE_API_KEY", "ANTHROPIC_API_KEY", "FINNHUB_API_KEY"):
+        monkeypatch.delenv(k, raising=False)
+
+
+@pytest.fixture(autouse=True)
+def offline_market_data(monkeypatch):
+    """Tests never reach Yahoo or the Treasury: market data looks unavailable unless a test says otherwise."""
+    import server
+    server._markets.clear()
+
+    def offline(ticker):
+        raise requests.ConnectionError("offline in tests")
+    monkeypatch.setattr(server, "market_inputs", offline)
+
+from dcf import Inputs, Scenario, growth_rates, implied_growth, present_values, sensitivity, value_per_share
+from edgar import extract_inputs
+from main import historical_growth
+
+
+def test_historical_growth_uses_real_years_and_skips_old_gaps():
+    # 2012 is outside the 5-year window; 2021 -> 2026 doubles = ~14.9% a year.
+    # The 3-year window holds only 2026, so the 5-year rate is used.
+    history = {"2012-01-29": 1, "2021-01-31": 50, "2026-01-25": 100}
+    assert historical_growth(history)[0] == pytest.approx(2 ** (1 / 5) - 1)
+    assert historical_growth({})[0] == 0.05  # company files no revenue
+
+
+def test_historical_growth_takes_the_lower_of_3_and_5_years():
+    # Tesla-like: big 5-year growth, slightly shrinking over the last 2 years.
+    history = {"2020-12-31": 31.5, "2023-12-31": 96.8, "2024-12-31": 97.7, "2025-12-31": 94.8}
+    g, note = historical_growth(history)
+    assert g == pytest.approx((94.8 / 96.8) ** 0.5 - 1)
+    assert note == "lower of 3- and 5-yr revenue growth"
+    assert historical_growth({"2020-12-31": 1, "2025-12-31": 10})[1].endswith("capped from 58.5%")
+
+# Hand-checked case: FCF 100, 10% growth, 10% discount, 0% terminal growth, 2 years.
+# Year 1 grows at the full 10%; year 2 (the last) has faded all the way to terminal growth, 0%.
+# FCF1=110 (PV 100), FCF2=110 (PV 90.91), TV=110/0.10=1100 (PV 909.09) -> EV 1100.
+# Equity = 1100 + cash 50 - debt 250 = 900; 10 shares -> 90/share.
+INPUTS = Inputs(fcf=100, cash=50, debt=250, shares=10)
+SCENARIO = Scenario(growth=0.10, discount=0.10, terminal_growth=0.0)
+
+
+def test_value_per_share_matches_hand_calculation():
+    assert value_per_share(INPUTS, SCENARIO, years=2) == pytest.approx(90.0)
+
+
+def test_growth_fades_to_terminal_rate_by_final_year():
+    # 20% for years 1-5, then equal steps of 3.6pp down to the 2% terminal rate in year 10.
+    assert growth_rates(Scenario(0.20, 0.09, 0.02)) == pytest.approx(
+        [0.20] * 5 + [0.164, 0.128, 0.092, 0.056, 0.02])
+
+
+def test_terminal_share_comes_from_present_values():
+    pv_fcf, pv_tv = present_values(INPUTS, SCENARIO, years=2)
+    assert (pv_fcf, pv_tv) == (pytest.approx(190.909, abs=1e-3), pytest.approx(909.091, abs=1e-3))
+
+
+def test_discount_must_exceed_terminal_growth():
+    with pytest.raises(ValueError):
+        value_per_share(INPUTS, Scenario(0.05, 0.03, 0.03))
+
+
+def test_implied_growth_round_trips():
+    price = value_per_share(INPUTS, SCENARIO, years=2)
+    assert implied_growth(INPUTS, price, 0.10, 0.0, years=2) == pytest.approx(0.10, abs=1e-6)
+
+
+def test_sensitivity_centre_equals_base_value():
+    grid = sensitivity(INPUTS, SCENARIO, years=2)
+    assert grid[2][2] == pytest.approx(value_per_share(INPUTS, SCENARIO, years=2))
+
+
+def test_sensitivity_blanks_cells_where_discount_does_not_exceed_terminal():
+    # Base 5.5% discount, 2.5% terminal: the corner (3.5% discount, 3.5% terminal) is impossible.
+    grid = sensitivity(INPUTS, Scenario(0.05, 0.055, 0.025))
+    assert grid[0][4] is None and grid[2][2] is not None
+
+
+def test_implied_growth_outside_search_range_is_none():
+    assert implied_growth(INPUTS, 1e9, 0.10, 0.0) is None    # needs more than 100% growth
+    no_debt = Inputs(fcf=100, cash=0, debt=0, shares=10)
+    assert implied_growth(no_debt, 0.01, 0.10, 0.0) is None  # below what -50% growth gives
+
+
+def _fact(val, end, start=None, form="10-K"):
+    return {"val": val, "end": end, "start": start, "form": form}
+
+
+def test_extract_inputs_uses_latest_annual_10k_values():
+    facts = {
+        "us-gaap": {
+            "NetCashProvidedByUsedInOperatingActivities": {"units": {"USD": [
+                _fact(80, "2024-12-31", "2024-01-01"),
+                _fact(30, "2025-03-31", "2025-01-01", form="10-Q"),  # quarterly: ignored
+                _fact(120, "2025-12-31", "2025-01-01"),
+            ]}},
+            "PaymentsToAcquirePropertyPlantAndEquipment": {"units": {"USD": [
+                _fact(20, "2025-12-31", "2025-01-01"),
+            ]}},
+            "CashAndCashEquivalentsAtCarryingValue": {"units": {"USD": [_fact(40, "2025-12-31")]}},
+            "LongTermDebt": {"units": {"USD": [_fact(70, "2025-12-31")]}},
+        },
+        "dei": {"EntityCommonStockSharesOutstanding": {"units": {"shares": [_fact(10, "2026-01-31")]}}},
+    }
+    inputs, history, _ = extract_inputs(facts)
+    assert inputs == Inputs(fcf=100, cash=40, debt=70, shares=10)
+    assert history == {"2025-12-31": 100}  # 2024 has no capex fact, so no FCF for it
+
+
+def test_extract_inputs_falls_back_to_productive_assets_and_ignores_stale_tags():
+    facts = {
+        "us-gaap": {
+            "NetCashProvidedByUsedInOperatingActivities": {"units": {"USD": [
+                _fact(120, "2025-12-31", "2025-01-01")]}},
+            "PaymentsToAcquireProductiveAssets": {"units": {"USD": [
+                _fact(20, "2025-12-31", "2025-01-01")]}},
+            "CashAndCashEquivalentsAtCarryingValue": {"units": {"USD": [_fact(40, "2026-03-31", form="10-Q")]}},
+            "LongTermDebt": {"units": {"USD": [_fact(70, "2026-03-31", form="10-Q")]}},
+            "CommercialPaper": {"units": {"USD": [_fact(999, "2015-12-31")]}},  # tag dropped years ago
+        },
+        "dei": {"EntityCommonStockSharesOutstanding": {"units": {"shares": [_fact(10, "2026-01-31")]}}},
+    }
+    inputs, _, _ = extract_inputs(facts)
+    assert inputs == Inputs(fcf=100, cash=40, debt=70, shares=10)
+
+
+def _usd(val, end="2025-12-31", start=None):
+    return {"units": {"USD": [_fact(val, end, start)]}}
+
+
+def _fy_shares(val):
+    """A full-year weighted-average share count, as filed in a 10-K."""
+    return {"units": {"shares": [_fact(val, "2025-12-31", "2025-01-01")]}}
+
+
+BASE_GAAP = {
+    "NetCashProvidedByUsedInOperatingActivities": _usd(120, start="2025-01-01"),
+    "PaymentsToAcquirePropertyPlantAndEquipment": _usd(20, start="2025-01-01"),
+    "CashAndCashEquivalentsAtCarryingValue": _usd(40),
+}
+
+
+def test_cash_includes_short_and_long_term_marketable_securities():
+    gaap = BASE_GAAP | {"ShortTermInvestments": _usd(25), "MarketableSecuritiesNoncurrent": _usd(15)}
+    facts = {"us-gaap": gaap, "dei": {"EntityCommonStockSharesOutstanding": {"units": {"shares": [_fact(10, "2026-01-31")]}}}}
+    assert extract_inputs(facts)[0].cash == 80
+
+
+def test_debt_falls_back_to_lease_inclusive_tags_and_shares_prefer_diluted():
+    # Coca-Cola style debt tags; Alphabet style shares (no dei cover-page count, diluted count in us-gaap).
+    gaap = BASE_GAAP | {
+        "LongTermDebtAndCapitalLeaseObligations": _usd(60),
+        "LongTermDebtAndCapitalLeaseObligationsCurrent": _usd(5),
+        "WeightedAverageNumberOfDilutedSharesOutstanding": _fy_shares(12),
+    }
+    inputs = extract_inputs({"us-gaap": gaap, "dei": {}})[0]
+    assert (inputs.debt, inputs.shares) == (65, 12)
+
+
+def _annual_usd(values):
+    return {"units": {"USD": [_fact(v, f"{y}-12-31", f"{y}-01-01") for y, v in values.items()]}}
+
+
+def _normalized_fcf(revenue, ocf, revenue_tag="Revenues"):
+    gaap = {
+        "NetCashProvidedByUsedInOperatingActivities": _annual_usd(ocf),
+        "PaymentsToAcquirePropertyPlantAndEquipment": _annual_usd({y: 0 for y in ocf}),
+        revenue_tag: _annual_usd(revenue),
+    }
+    shares = {"WeightedAverageNumberOfDilutedSharesOutstanding": _fy_shares(10)}
+    return extract_inputs({"us-gaap": gaap | shares, "dei": {}})[0].fcf
+
+
+def test_one_off_bad_year_is_smoothed_by_average_margin():
+    # Margins 20%, 5%, 20% -> average 15% of latest revenue 100.
+    assert _normalized_fcf({2023: 100, 2024: 100, 2025: 100}, {2023: 20, 2024: 5, 2025: 20}) == pytest.approx(15)
+
+
+def test_growth_is_not_penalised_by_normalising():
+    # Steady 20% margin on doubling revenue: normalized FCF equals the latest year, not the 3-year average.
+    assert _normalized_fcf({2023: 50, 2024: 100, 2025: 200}, {2023: 10, 2024: 20, 2025: 40},
+                           "RevenueFromContractWithCustomerExcludingAssessedTax") == pytest.approx(40)
+
+
+def test_margins_falling_three_years_running_use_latest_year_not_average():
+    # 30%, 25%, 20%: a trend (e.g. a capex build-out), not a one-off, so averaging would flatter it.
+    assert _normalized_fcf({2023: 100, 2024: 100, 2025: 100}, {2023: 30, 2024: 25, 2025: 20}) == pytest.approx(20)
+
+
+def _facts(extra_gaap=None, dei=None):
+    gaap = BASE_GAAP | {"WeightedAverageNumberOfDilutedSharesOutstanding": _fy_shares(10)} | (extra_gaap or {})
+    return {"us-gaap": gaap, "dei": dei or {}}
+
+
+def test_fcf_deducts_stock_comp_and_adds_back_after_tax_interest():
+    # OCF 120 - capex 20 - SBC 10 + interest 10 x (1 - 21% tax) = 97.9
+    extra = {"ShareBasedCompensation": _usd(10, start="2025-01-01"), "InterestPaidNet": _usd(10, start="2025-01-01")}
+    assert extract_inputs(_facts(extra))[0].fcf == pytest.approx(97.9)
+
+
+def test_balance_sheet_is_read_at_one_date_using_the_newest_debt_tags():
+    # Alphabet-like: LongTermDebt last filed at year end; later 10-Qs use noncurrent + current instead.
+    q3 = "2026-09-30"
+    extra = {
+        "CashAndCashEquivalentsAtCarryingValue": {"units": {"USD": [_fact(40, "2025-12-31"), _fact(55, q3)]}},
+        "LongTermDebt": _usd(49),
+        "LongTermDebtNoncurrent": _usd(125, q3),
+        "LongTermDebtCurrent": _usd(1, q3),
+    }
+    inputs, _, notes = extract_inputs(_facts(extra))
+    assert (inputs.cash, inputs.debt, notes["balance_date"]) == (55, 126, q3)
+
+
+def test_bridge_includes_leases_minority_interest_and_equity_stakes():
+    extra = {"LongTermDebt": _usd(50), "FinanceLeaseLiabilityNoncurrent": _usd(5), "MinorityInterest": _usd(3),
+             "EquityMethodInvestments": _usd(20)}
+    inputs = extract_inputs(_facts(extra))[0]
+    assert (inputs.cash, inputs.debt) == (60, 58)
+
+
+def test_shares_are_period_end_count_plus_dilution():
+    extra = {"WeightedAverageNumberOfDilutedSharesOutstanding": _fy_shares(12),
+             "WeightedAverageNumberOfSharesOutstandingBasic": _fy_shares(11)}
+    dei = {"EntityCommonStockSharesOutstanding": {"units": {"shares": [_fact(10, "2026-01-31")]}}}
+    assert extract_inputs(_facts(extra, dei))[0].shares == 11
+
+
+def test_foreign_filer_without_us_gaap_gets_a_readable_error():
+    with pytest.raises(SystemExit, match="IFRS"):
+        extract_inputs({"ifrs-full": {}, "dei": {}})
+
+
+def test_api_returns_scenarios_and_readable_errors():
+    from server import handle_query
+    gaap = BASE_GAAP | {"WeightedAverageNumberOfDilutedSharesOutstanding": _fy_shares(10)}
+    fake_fetch = lambda t: ("Test Co", {"us-gaap": gaap, "dei": {}})
+
+    status, body = handle_query("ticker=tst&price=50&growth=0.05&discount=", fake_fetch)
+    assert status == 200 and [s["label"] for s in body["scenarios"]] == ["Bear", "Base", "Bull"]
+    assert body["scenarios"][1]["discount"] == 0.09  # blank field falls back to the default
+
+    assert handle_query("price=50", fake_fetch) == (400, {"error": "Enter a ticker."})
+    status, body = handle_query("ticker=tst&price=50&discount=0.02", fake_fetch)  # discount below terminal
+    assert status == 400 and "discount" in body["error"]
+
+
+@pytest.mark.parametrize("query", ["price=0", "price=-5", "price=nan", "price=inf", "price=50&growth=nan",
+                                   "price=50&shares=0", "price=50&shares=-1", "price=abc"])
+def test_api_rejects_impossible_numbers(query):
+    from server import handle_query
+    status, body = handle_query("ticker=tst&" + query, lambda t: ("Test Co", _facts()))
+    assert status == 400 and body["error"]
+
+
+def test_api_reports_sec_outage_as_502():
+    import requests
+    from server import _cache, handle_query
+    _cache.clear()
+
+    def down(ticker):
+        raise requests.ConnectionError("boom")
+    assert handle_query("ticker=new&price=50", down)[0] == 502
+
+
+def test_api_uses_live_price_when_none_is_typed():
+    from server import handle_query
+    live = lambda t: (123.0, "2026-12-17 21:00 UTC")
+    status, body = handle_query("ticker=tst", lambda t: ("Test Co", _facts()), live)
+    assert status == 200 and body["price"] == 123.0 and body["price_note"] == "live, 2026-12-17 21:00 UTC"
+    status, body = handle_query("ticker=tst&price=50", lambda t: ("Test Co", _facts()), live)
+    assert body["price"] == 50 and body["price_note"] == "entered by you"
+
+
+def _quote(price=328.73, currency="USD"):
+    return {"chart": {"result": [{"meta": {"currency": currency, "regularMarketPrice": price,
+                                           "regularMarketTime": 1797541201}}]}}
+
+
+def test_parse_quote_reads_price_and_time():
+    from price import parse_quote
+    assert parse_quote(_quote()) == (328.73, "2026-12-17 21:00 UTC")
+
+
+@pytest.mark.parametrize("body", [{"chart": {"result": None, "error": {"code": "Not Found"}}}, _quote(currency="EUR")])
+def test_parse_quote_rejects_unknown_ticker_and_non_usd(body):
+    from price import parse_quote
+    with pytest.raises(SystemExit, match="type"):
+        parse_quote(body)
+
+
+def test_missing_share_count_stops_with_a_clear_error():
+    with pytest.raises(SystemExit, match="--shares"):
+        extract_inputs({"us-gaap": BASE_GAAP, "dei": {}})
+
+
+def _prices_from_returns(returns, start=100.0):
+    prices, p = {0: start}, start
+    for t, r in enumerate(returns, start=1):
+        p *= 1 + r
+        prices[t] = p
+    return prices
+
+
+def test_beta_is_slope_of_stock_returns_on_market_returns_then_blume_adjusted():
+    from wacc import beta
+    market_r = [0.01, -0.02, 0.03, 0.005, -0.01, 0.02]
+    market = _prices_from_returns(market_r)
+    double = _prices_from_returns([2 * r for r in market_r])
+    assert beta(market, market) == pytest.approx(1.0)
+    assert beta(double, market) == pytest.approx(0.67 * 2 + 0.33)  # raw 2.0, pulled toward 1
+    # Only weeks present in both series count.
+    assert beta(double | {99: 1.0}, market) == pytest.approx(0.67 * 2 + 0.33)
+
+
+def test_wacc_blends_cost_of_equity_and_after_tax_cost_of_debt():
+    from wacc import wacc
+    # rf 4%, beta 1 -> equity 4% + 5% = 9%; debt 4% + 1.5% = 5.5% pre-tax, 4.345% after 21% tax.
+    rate, parts = wacc(risk_free=0.04, beta=1.0, equity_value=900, debt=100)
+    assert rate == pytest.approx(0.9 * 0.09 + 0.1 * 0.04345)
+    assert parts["cost_of_equity"] == pytest.approx(0.09) and parts["equity_weight"] == pytest.approx(0.9)
+
+
+def test_parse_treasury_csv_takes_newest_10_year_yield():
+    from price import parse_treasury_csv
+    text = 'Date,"1 Mo","10 Yr","30 Yr"\n12/17/2026,4.31,4.99,5.38\n12/16/2026,4.30,4.90,5.30\n'
+    assert parse_treasury_csv(text) == (pytest.approx(0.0499), "2026-12-17")
+    assert parse_treasury_csv('Date,"10 Yr"\n') is None  # empty file in early January
+
+
+def test_api_estimates_wacc_from_market_data_unless_discount_is_given(monkeypatch):
+    import server
+    monkeypatch.setattr(server, "market_inputs",
+                        lambda t: {"risk_free": 0.04, "rf_date": "2026-12-17", "beta": 1.2})
+    fetch = lambda t: ("Test Co", _facts())
+    # No debt in _facts(), so WACC = cost of equity = 4% + 1.2 x 5% = 10%.
+    status, body = server.handle_query("ticker=tst&price=50", fetch)
+    assert body["scenarios"][1]["discount"] == pytest.approx(0.10) and body["discount_note"] == "auto: CAPM"
+    status, body = server.handle_query("ticker=tst&price=50&discount=0.07", fetch)
+    assert body["scenarios"][1]["discount"] == 0.07 and body["discount_note"] == "set by you"
+
+
+def test_api_falls_back_to_9_percent_when_market_data_is_unavailable():
+    from server import handle_query
+    status, body = handle_query("ticker=tst&price=50", lambda t: ("Test Co", _facts()))
+    assert body["scenarios"][1]["discount"] == 0.09 and "unavailable" in body["discount_note"]
+
+
+def test_html_to_text_skips_hidden_xbrl_and_keeps_table_cells_apart():
+    from filing import html_to_text
+    html = ('<html><body><div style="display:none"><ix:header><ix:hidden>9999 secret fact</ix:hidden></ix:header></div>'
+            '<p>Risk&#160;Factors</p><table><tr><td>Net sales</td><td></td><td>$</td><td>478,834</td></tr></table>'
+            '<p>Next   paragraph</p></body></html>')
+    text = html_to_text(html)
+    assert "secret" not in text
+    assert "Risk Factors" in text and "Net sales | $ | 478,834" in text and "Next paragraph" in text
+
+
+def test_ask_sends_cached_cited_filing_and_returns_quotes():
+    from types import SimpleNamespace as NS
+    from filing import ask
+    sent = {}
+
+    class FakeMessages:
+        def create(self, **kw):
+            sent.update(kw)
+            cite = NS(cited_text=" Total net sales | $ | 478,834 ")
+            return NS(stop_reason="end_turn",
+                      content=[NS(type="thinking"), NS(type="text", text="Net sales were $478.8B.", citations=[cite]),
+                               NS(type="text", text=" Up 15%.", citations=None)],
+                      usage=NS(input_tokens=20, cache_read_input_tokens=60000, cache_creation_input_tokens=None))
+
+    client = NS(beta=NS(messages=FakeMessages()))
+    result = ask({"name": "APPLE INC", "filed": "2026-11-03", "text": "filing text"}, "Revenue?", client)
+    doc, question = sent["messages"][0]["content"]
+    assert doc["citations"] == {"enabled": True} and doc["cache_control"] == {"type": "ephemeral"}
+    assert doc["source"]["data"] == "filing text" and question["text"] == "Revenue?"
+    assert result["parts"] == [{"text": "Net sales were $478.8B.", "quotes": ["Total net sales | $ | 478,834"]},
+                               {"text": " Up 15%.", "quotes": []}]
+    assert result["usage"] == {"input": 20, "cache_read": 60000, "cache_write": 0}
+
+
+def test_api_ask_caches_the_filing_and_explains_missing_credentials():
+    import server
+    server._filings.clear()
+    calls = []
+    fetch = lambda t: calls.append(t) or {"name": "Test Co", "filed": "2026-11-03", "url": "u", "text": "t"}
+    answer = lambda f, q: {"parts": [{"text": f"re: {q}", "quotes": []}], "usage": {}}
+    status, body = server.handle_ask("ticker=tst&q=Revenue%3F", fetch, answer)
+    assert status == 200 and body["parts"][0]["text"] == "re: Revenue?" and body["filed"] == "2026-11-03"
+    server.handle_ask("ticker=TST&q=again", fetch, answer)
+    assert calls == ["TST"]  # second question reuses the downloaded filing
+    assert server.handle_ask("ticker=tst", fetch, answer)[0] == 400
+
+    def no_creds(f, q):
+        raise TypeError("Could not resolve authentication method. Expected one of api_key...")
+    status, body = server.handle_ask("ticker=tst&q=x", fetch, no_creds)
+    assert status == 503 and "ANTHROPIC_API_KEY" in body["error"]
+
+
+def _period_fact(start, end, val, form="10-Q"):
+    return {"start": start, "end": end, "val": val, "form": form}
+
+
+def test_periods_derive_quarters_from_year_to_date_figures_and_sum_ttm():
+    from stock import periods
+    # Cash-flow statements in 10-Qs are year-to-date only (3, 6, 9 months); the 10-K gives the full year.
+    facts = [_period_fact("2024-01-01", "2024-03-31", 10), _period_fact("2024-01-01", "2024-06-30", 30),
+             _period_fact("2024-01-01", "2024-09-30", 60), _period_fact("2024-01-01", "2024-12-31", 100, "10-K"),
+             _period_fact("2025-01-01", "2025-03-31", 15)]
+    p = periods(facts)
+    assert p["quarterly"] == {"2024-03-31": 10, "2024-06-30": 20, "2024-09-30": 30, "2024-12-31": 40,
+                              "2025-03-31": 15}
+    assert p["annual"] == {"2024-12-31": 100}
+    assert p["ttm"] == {"2024-12-31": 100, "2025-03-31": 105}
+
+
+def test_periods_for_averages_take_the_annual_figure_for_q4_and_latest_quarter_as_ttm():
+    from stock import periods
+    facts = [_period_fact("2024-01-01", "2024-03-31", 100), _period_fact("2024-04-01", "2024-06-30", 98),
+             _period_fact("2024-07-01", "2024-09-30", 96), _period_fact("2024-01-01", "2024-12-31", 97, "10-K")]
+    p = periods(facts, average=True)
+    assert p["quarterly"]["2024-12-31"] == 97 and p["ttm"] == {"2024-12-31": 97}
+
+
+def test_summary_ratios_from_ttm_figures():
+    from stock import summary
+    ttm = {"revenue": 400.0, "net_income": 40.0, "operating_income": 60.0, "d_and_a": 20.0, "eps": 4.0,
+           "fcf": 50.0, "sbc": 10.0, "dps": 1.0, "dividends_paid": 10.0}
+    s = summary(price=80.0, shares=10.0, ttm=ttm, cash=100.0, debt=300.0, equity=200.0,
+                growth={"revenue": 0.1, "net_income": None})
+    assert s["market_cap"] == 800 and s["pe"] == 20 and s["ps"] == 2 and s["pb"] == 4
+    assert s["ev_ebitda"] == pytest.approx((800 + 300 - 100) / 80)
+    assert s["fcf_yield"] == pytest.approx(50 / 800) and s["fcf_after_sbc_yield"] == pytest.approx(40 / 800)
+    assert s["operating_margin"] == pytest.approx(0.15) and s["net_margin"] == pytest.approx(0.10)
+    assert s["dividend_yield"] == pytest.approx(1 / 80) and s["payout"] == pytest.approx(0.25)
+    assert s["net_cash"] == -200 and s["revenue_growth"] == 0.1 and s["earnings_growth"] is None
+    assert summary(price=80.0, shares=10.0, ttm={}, cash=0, debt=0, equity=0, growth={})["pe"] is None
+
+
+def test_api_stock_returns_ratios_series_and_prices():
+    import server
+    server._cache.clear()
+    status, body = server.handle_stock("ticker=tst", lambda t: ("Test Co", _facts()),
+                                       lambda t: (50.0, "2026-12-18 14:00 UTC"), lambda t: {"2026-12-11": 49.0})
+    assert status == 200, body
+    assert body["summary"]["market_cap"] == 50.0 * body["shares"] and body["closes"] == {"2026-12-11": 49.0}
+    assert body["series"]["fcf"]["annual"] == {"2025-12-31": 100} and body["price_note"].startswith("live")
+    assert server.handle_stock("ticker=")[0] == 400
+
+
+def test_brief_splits_the_answer_into_sections_and_keeps_each_quote_with_its_section():
+    from filing import brief
+    parts = [{"text": "## Overview\nAn ad business. ", "quotes": []},
+             {"text": "Search is most of revenue.", "quotes": ["Google Search & other | 56%"]},
+             {"text": "\n\n## Bull case\nCloud is growing", "quotes": ["Cloud revenue increased 34%"]},
+             {"text": ".\n\n## Bear case\nCapex is rising.", "quotes": ["capital expenditures of $91.4 billion"]}]
+    b = brief({"name": "X"}, answer=lambda f, q: {"parts": parts, "usage": {}})
+    assert [p["text"] for p in b["overview"]] == ["An ad business. ", "Search is most of revenue."]
+    assert b["overview"][1]["quotes"] == ["Google Search & other | 56%"]
+    assert b["bull"] == [{"text": "Cloud is growing", "quotes": ["Cloud revenue increased 34%"]},
+                         {"text": ".", "quotes": []}]
+    assert b["bear"] == [{"text": "Capex is rising.", "quotes": ["capital expenditures of $91.4 billion"]}]
+    assert b["provider"] == "claude"
+
+
+def test_api_brief_writes_once_per_ticker_and_explains_missing_credentials():
+    import server
+    server._filings.clear(); server._briefs.clear()
+    fetch = lambda t: {"name": "Test Co", "filed": "2026-11-03", "url": "u", "text": "t"}
+    written = []
+    write = lambda f: written.append(f["name"]) or {"overview": [{"text": "An ad business.", "quotes": []}],
+                                                    "bull": [], "bear": []}
+    status, body = server.handle_brief("ticker=tst", fetch, write)
+    assert status == 200 and body["overview"][0]["text"] == "An ad business." and body["filed"] == "2026-11-03"
+    server.handle_brief("ticker=TST", fetch, write)
+    assert written == ["Test Co"]
+
+    def no_creds(f):
+        raise TypeError("Could not resolve authentication method.")
+    status, body = server.handle_brief("ticker=new", fetch, no_creds)
+    assert status == 503 and "ANTHROPIC_API_KEY" in body["error"] and "NEW" not in server._briefs
+
+
+def test_quote_check_keeps_only_passages_really_in_the_filing():
+    from filing import verified_quotes
+    text = "Total net sales | $ | 478,834 | 15 | %\n\nThe Company's  \u201cServices\u201d net sales increased 14%."
+    quotes = ["Total net sales $ 478,834",            # table pipes and spacing differ: still found
+              "the company's \"services\" net sales increased 14%",  # case and quote marks differ: still found
+              "Net sales tripled in China.",           # not in the filing: dropped
+              "sales"]                                 # too short to prove anything: dropped
+    assert verified_quotes(quotes, text) == quotes[:2]
+
+
+def test_gemini_answer_is_parsed_and_unfounded_quotes_are_dropped(monkeypatch):
+    import json
+    from types import SimpleNamespace as NS
+    from filing import ask
+    monkeypatch.setenv("LLM_PROVIDER", "gemini")
+    monkeypatch.setenv("GEMINI_API_KEY", "test")
+    sent = {}
+
+    class FakeModels:
+        def generate_content(self, **kw):
+            sent.update(kw)
+            body = {"parts": [{"text": "Net sales were $478.8B.", "quotes": ["Total net sales | $ | 478,834", "Made-up line here"]}]}
+            return NS(text=json.dumps(body), usage_metadata=NS(prompt_token_count=60000, cached_content_token_count=None))
+
+    filing = {"name": "APPLE INC", "filed": "2026-11-03", "text": "Total net sales | $ | 478,834"}
+    result = ask(filing, "Revenue?", NS(models=FakeModels()))
+    assert result["parts"] == [{"text": "Net sales were $478.8B.", "quotes": ["Total net sales | $ | 478,834"]}]
+    assert "478,834" in sent["contents"][0] and sent["contents"][1] == "Revenue?"
+    assert result["usage"]["input"] == 60000 and result["provider"] == "gemini"
+
+
+def test_provider_defaults_to_gemini_only_when_it_is_the_one_key_set(monkeypatch):
+    from filing import provider
+    for k in ("LLM_PROVIDER", "GEMINI_API_KEY", "GOOGLE_API_KEY", "ANTHROPIC_API_KEY"):
+        monkeypatch.delenv(k, raising=False)
+    assert provider() == "claude"
+    monkeypatch.setenv("GEMINI_API_KEY", "g")
+    assert provider() == "gemini"
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "a")
+    assert provider() == "claude"
+    monkeypatch.setenv("LLM_PROVIDER", "gemini")
+    assert provider() == "gemini"
+
+
+def test_api_explains_a_used_up_gemini_free_tier():
+    import server
+    from google.genai import errors
+    server._filings.clear()
+    fetch = lambda t: {"name": "Test Co", "filed": "2026-11-03", "url": "u", "text": "t"}
+
+    def limited(f, q):
+        raise errors.ClientError(429, {"error": {"code": 429, "message": "Resource exhausted", "status": "RESOURCE_EXHAUSTED"}})
+    status, body = server.handle_ask("ticker=tst&q=x", fetch, limited)
+    assert status == 429 and "free-tier limit" in body["error"]
+
+
+def test_insights_page_is_served_and_links_to_analysis():
+    import threading, urllib.request
+    from http.server import ThreadingHTTPServer
+    import server
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    try:
+        page = urllib.request.urlopen(f"http://127.0.0.1:{httpd.server_port}/insights").read().decode()
+    finally:
+        httpd.shutdown()
+    assert '"/themes.json"' in page and '"/stock?ticker="' in page
+
+
+def test_periods_handle_52_53_week_years_with_a_16_week_quarter():
+    from stock import periods
+    # Costco/PepsiCo style: three 12-week quarters (83 days) and one 16-week quarter (112 days).
+    facts = [_period_fact("2025-09-01", "2025-11-23", 10), _period_fact("2025-09-01", "2026-02-15", 20),
+             _period_fact("2025-09-01", "2026-05-10", 30), _period_fact("2025-09-01", "2026-08-30", 45, "10-K"),
+             _period_fact("2026-08-31", "2026-11-22", 12)]
+    p = periods(facts)
+    assert p["quarterly"]["2026-08-30"] == 15  # the 16-week quarter, derived from full year minus 9 months
+    assert p["ttm"] == {"2026-08-30": 45, "2026-11-22": 47}
+
+
+def test_capex_falls_back_to_the_other_property_tag():
+    from stock import series
+    capex = {"units": {"USD": [_period_fact("2025-01-01", "2025-12-31", 7, "10-K")]}}
+    s = series({"us-gaap": {"NetIncomeLoss": {"units": {"USD": []}},
+                            "PaymentsToAcquireOtherPropertyPlantAndEquipment": capex}})
+    assert s["capex"]["annual"] == {"2025-12-31": 7}
+
+
+def test_stock_page_ignores_a_stale_cover_page_share_count():
+    import server
+    server._cache.clear()
+    stale = {"EntityCommonStockSharesOutstanding": {"units": {"shares": [{"end": "2010-01-27", "val": 1.0}]}}}
+    status, body = server.handle_stock("ticker=tst", lambda t: ("Test Co", _facts(dei=stale)),
+                                       lambda t: (50.0, "now"), lambda t: {})
+    assert status == 200 and body["shares"] != 1.0
+
+
+def _filings(*rows):
+    """A submissions 'recent' table from (form, items, event date, acceptance time in UTC) rows."""
+    return {"form": [r[0] for r in rows], "items": [r[1] for r in rows], "reportDate": [r[2] for r in rows],
+            "acceptanceDateTime": [r[3] for r in rows], "filingDate": [r[3][:10] for r in rows]}
+
+
+def test_report_dates_come_from_same_day_results_8ks_with_new_york_session():
+    from earnings import report_dates
+    recent = _filings(
+        ("8-K", "2.02,9.01", "2026-11-02", "2026-11-02T21:30:05.000Z"),  # 4:30pm New York (EST): after close
+        ("10-Q", "", "2026-09-27", "2026-10-31T12:00:00.000Z"),
+        ("8-K", "2.02", "2026-06-16", "2026-06-23T20:24:00.000Z"),       # filed a week after the event: not a release
+        ("8-K", "5.02", "2026-07-20", "2026-07-20T12:00:00.000Z"),       # not results
+        ("8-K", "2.02,9.01", "2026-07-14", "2026-07-14T10:30:00.000Z"),  # 6:30am New York (EDT): before open
+        ("8-K", "2.02", "2026-04-14", "2026-04-14T15:00:00.000Z"),       # 11am: during market
+        ("8-K", "2.02", "2026-01-29", "2026-01-30T01:10:00.000Z"),       # 8:10pm New York, still the 29th there
+        ("8-K", "2.02,9.01", "2025-10-08", "2025-10-07T21:00:00.000Z"),  # PepsiCo: filed the evening before a morning release
+        ("8-K", "1.01,2.02", "2025-07-19", "2025-07-21T20:10:00.000Z"))  # Meta: results with a deal dated 2 days earlier
+    assert report_dates(recent) == [
+        {"date": "2026-11-02", "time": "after close"}, {"date": "2026-07-14", "time": "before open"},
+        {"date": "2026-04-14", "time": "during market"}, {"date": "2026-01-29", "time": "after close"},
+        {"date": "2025-10-08", "time": "before open"}, {"date": "2025-07-21", "time": "after close"}]
+
+
+def test_next_report_is_52_weeks_after_the_release_a_year_earlier():
+    from earnings import next_report
+    reports = [{"date": d, "time": "before open"} for d in ("2026-10-13", "2026-07-14", "2026-04-14", "2026-01-13")]
+    assert next_report(reports) == {"date": "2027-01-12", "time": "before open", "estimated": True}
+    reports[3]["time"] = "after close"  # one odd release a year ago: the usual session wins
+    assert next_report(reports)["time"] == "before open"
+    assert next_report([{"date": "2026-10-13", "time": "after close"}])["date"] == "2027-01-12"  # no year of history: +13 weeks
+    assert next_report([]) is None
+
+
+def test_reported_results_pair_each_release_with_its_quarter():
+    from earnings import with_results
+    s = {"revenue": {"quarterly": {"2025-09-30": 100.0, "2026-06-30": 110.0, "2026-09-30": 120.0}},
+         "eps": {"quarterly": {"2025-09-30": -0.5, "2026-09-30": 1.0}}}
+    out = with_results([{"date": "2026-10-28", "time": "after close"}, {"date": "2027-01-27", "time": "after close"}], s)
+    assert out[0] == {"date": "2026-10-28", "time": "after close", "quarter_end": "2026-09-30",
+                      "revenue": 120.0, "revenue_yoy": pytest.approx(0.2), "eps": 1.0, "eps_yoy": None}  # from a loss
+    assert out[1]["quarter_end"] is None  # quarterly report not filed yet
+    # AbbVie/Goldman: an early update 5 days after the quarter ends isn't the results release; nor is a second filing.
+    early = [{"date": "2026-10-28", "time": "before open"}, {"date": "2026-10-15", "time": "before open"},
+             {"date": "2026-10-05", "time": "after close"}]
+    assert [r["date"] for r in with_results(early, s)] == ["2026-10-15"]
+
+
+def test_api_earnings_returns_history_and_next_date():
+    import server
+    server._cache.clear(); server._submissions.clear()
+    recent = _filings(("8-K", "2.02", "2026-01-29", "2026-01-29T21:30:00.000Z"))
+    status, body = server.handle_earnings("ticker=tst", lambda t: ("Test Co", 1, recent), lambda t: ("Test Co", _facts()))
+    assert status == 200, body
+    assert body["name"] == "Test Co" and body["reports"][0]["date"] == "2026-01-29" and body["next"]["estimated"]
+    assert server.handle_earnings("ticker=")[0] == 400
+
+
+def test_finnhub_calendar_keeps_each_companys_soonest_release():
+    from earnings import parse_calendar
+    body = {"earningsCalendar": [
+        {"symbol": "JPM", "date": "2027-04-13", "hour": "bmo"},
+        {"symbol": "JPM", "date": "2027-01-13", "hour": "bmo", "epsEstimate": 5.1, "revenueEstimate": 4.6e10},
+        {"symbol": "AAPL", "date": "2027-01-28", "hour": "amc"}]}
+    cal = parse_calendar(body)
+    assert cal["JPM"]["date"] == "2027-01-13" and cal["AAPL"]["hour"] == "amc"
+
+
+def test_api_earnings_prefers_finnhub_dates_and_falls_back_to_the_estimate():
+    import server
+    recent = _filings(("8-K", "2.02", "2026-10-13", "2026-10-13T10:30:00.000Z"))
+    subs, facts = (lambda t: ("Test Co", 1, recent)), (lambda t: ("Test Co", _facts()))
+
+    def run(calendar):
+        server._cache.clear(); server._submissions.clear()
+        return server.handle_earnings("ticker=tst", subs, facts, calendar)[1]
+
+    body = run(lambda: ({"TST": {"date": "2027-01-14", "hour": "amc", "epsEstimate": 5.1, "revenueEstimate": None}}, "Finnhub"))
+    assert body["next"] == {"date": "2027-01-14", "time": "before open", "estimated": False, "source": "Finnhub",
+                            "eps_estimate": 5.1, "revenue_estimate": None}  # the company's filed habit beats Finnhub's hour
+    assert body["calendar_note"] == "Finnhub"
+    # Exactly one day before the 52-week estimate (2027-01-12) is Finnhub's own projection, off by one in testing:
+    # keep the estimate, but take the analysts' forecast.
+    body = run(lambda: ({"TST": {"date": "2027-01-11", "hour": "bmo", "epsEstimate": 5.1, "revenueEstimate": 4e10}}, "Finnhub"))
+    assert body["next"] == {"date": "2027-01-12", "time": "before open", "estimated": True,
+                            "eps_estimate": 5.1, "revenue_estimate": 4e10}
+    assert run(lambda: ({}, "no key"))["next"]["estimated"] is True
+    # A Finnhub entry for the release already reported isn't the next one.
+    assert run(lambda: ({"TST": {"date": "2026-10-13", "hour": "bmo"}}, "Finnhub"))["next"]["estimated"] is True
+
+
+def test_finnhub_key_goes_in_a_header_not_the_url(monkeypatch):
+    import earnings
+    sent = {}
+
+    class Response:
+        def raise_for_status(self): pass
+        def json(self): return {"earningsCalendar": []}
+
+    def fake_get(url, params, headers, timeout):
+        sent.update(url=url, params=params, headers=headers)
+        return Response()
+    monkeypatch.setattr(earnings.requests, "get", fake_get)
+    earnings.fetch_calendar("2026-12-19", "2027-03-29", "secret")
+    assert sent["headers"] == {"X-Finnhub-Token": "secret"} and "secret" not in str(sent["params"]) + sent["url"]
+
+
+def test_finnhub_fetch_splits_ranges_that_hit_the_row_cap(monkeypatch):
+    import earnings
+    asked = []
+
+    def fake_page(start, end, key):  # like Finnhub: over the cap, only the latest rows come back
+        asked.append((start, end))
+        days = _days_between(start, end)
+        rows = [{"symbol": f"S{d}", "date": d} for d in days]
+        return rows if len(days) <= 2 else rows[-2:]
+    monkeypatch.setattr(earnings, "_page", fake_page)
+    monkeypatch.setattr(earnings, "ROW_CAP", 2)
+    cal = earnings.fetch_calendar("2027-01-11", "2027-01-15", "k")
+    assert sorted(e["date"] for e in cal.values()) == ["2027-01-11", "2027-01-12", "2027-01-13", "2027-01-14", "2027-01-15"]
+
+
+def _days_between(start, end):
+    from datetime import date, timedelta
+    a, b = date.fromisoformat(start), date.fromisoformat(end)
+    return [(a + timedelta(days=i)).isoformat() for i in range((b - a).days + 1)]
+
+
+def test_finnhub_calendar_is_fetched_once_however_many_requests_arrive(monkeypatch):
+    import threading, time as t
+    import requests as rq
+    import server
+    calls = []
+
+    def slow_fetch(start, end, key):
+        calls.append(1); t.sleep(0.2); return {"JPM": {"date": "2027-01-14"}}
+    monkeypatch.setenv("FINNHUB_API_KEY", "k")
+    monkeypatch.setattr(server, "fetch_calendar", slow_fetch)
+    server._calendar.clear()
+    threads = [threading.Thread(target=server.upcoming) for _ in range(6)]
+    [th.start() for th in threads]; [th.join() for th in threads]
+    assert len(calls) == 1 and server.upcoming()[1] == "Finnhub"
+
+    # A failure is remembered briefly, so a busy page doesn't retry into the rate limit on every request.
+    def limited(start, end, key):
+        calls.append(1); raise rq.HTTPError(response=type("R", (), {"status_code": 429})())
+    monkeypatch.setattr(server, "fetch_calendar", limited)
+    server._calendar.clear(); calls.clear()
+    assert server.upcoming() == ({}, "Finnhub rate limit reached") and server.upcoming()[1] == "Finnhub rate limit reached"
+    assert len(calls) == 1

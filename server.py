@@ -1,0 +1,229 @@
+"""Local web page for the scenario DCF.  Run: python server.py, then open http://localhost:8000"""
+import json
+import math
+import os
+import threading
+import time
+from datetime import date, timedelta
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, urlparse
+
+import anthropic
+import requests
+from google.genai import errors as gemini_errors
+
+from edgar import fetch_facts
+from price import fetch_price, fetch_weekly_closes
+from filing import ask, brief, latest_10k
+from main import analyse, market_inputs
+from earnings import fetch_calendar, from_calendar, next_report, report_dates, with_results
+from edgar import fetch_submissions
+from stock import analyse_stock, series
+
+PAGE = Path(__file__).with_name("index.html")
+_cache: dict[str, tuple[str, dict]] = {}  # ticker -> (name, facts); EDGAR data changes quarterly
+_calendar: list = []  # [fetched at, {symbol: entry}, note]: one Finnhub pass for every company, kept 6 hours
+_calendar_lock = threading.Lock()  # the page loads companies in parallel; only one request may fetch the calendar
+_submissions: dict[str, tuple[float, tuple]] = {}  # ticker -> (fetched at, filings); an hour, to catch new releases
+_quotes: dict[str, tuple[float, float, str]] = {}  # ticker -> (fetched at, price, as-of); slider moves reuse it
+_markets: dict[str, tuple[float, dict | None]] = {}  # ticker -> (fetched at, CAPM inputs or None if unavailable)
+
+
+def _market(ticker: str) -> dict | None:
+    """CAPM inputs for an hour, so slider moves don't refetch. None if the data can't be had: the
+    analysis then falls back to a 9% discount rate and says so, rather than failing the whole page."""
+    if time.monotonic() - _markets.get(ticker, (-1e9,))[0] > 3600:
+        try:
+            data = market_inputs(ticker)
+        except (requests.RequestException, SystemExit, KeyError, TypeError, ValueError, ZeroDivisionError):
+            data = None
+        _markets[ticker] = (time.monotonic(), data)
+    return _markets[ticker][1]
+
+
+def handle_query(query: str, fetch=fetch_facts, quote=fetch_price) -> tuple[int, dict]:
+    """Price is optional: without one, the latest market price is fetched."""
+    q = {k: v[0] for k, v in parse_qs(query).items() if v[0].strip()}
+    if "ticker" not in q:
+        return 400, {"error": "Enter a ticker."}
+    try:
+        nums = {k: float(q[k]) for k in ("price", "growth", "discount", "terminal", "shares") if k in q}
+    except ValueError:
+        return 400, {"error": "Numbers only, please."}
+    if not all(map(math.isfinite, nums.values())) or nums.get("price", 1) <= 0 or nums.get("shares", 1) <= 0:
+        return 400, {"error": "Use ordinary numbers; price and share count must be above zero."}
+    ticker = q["ticker"].upper()
+    num = lambda k, default=None: nums.get(k, default)
+    try:
+        if "price" in nums:
+            price, price_note = nums["price"], "entered by you"
+        else:
+            if time.monotonic() - _quotes.get(ticker, (-1e9,))[0] > 60:
+                _quotes[ticker] = (time.monotonic(), *quote(ticker))
+            _, price, when = _quotes[ticker]
+            price_note = f"live, {when}"
+        if ticker not in _cache:
+            _cache[ticker] = fetch(ticker)
+        name, facts = _cache[ticker]
+        market = _market(ticker) if "discount" not in nums else None
+        result = analyse(name, facts, price, num("growth"), num("discount"), num("terminal", 0.025),
+                         num("shares"), market)
+        return 200, result | {"price_note": price_note}
+    except (SystemExit, ValueError) as e:  # edgar/analyse stop with a readable message
+        return 400, {"error": str(e)}
+    except requests.RequestException:
+        return 502, {"error": "Couldn't reach SEC EDGAR or the price feed. Check your connection, or type a price."}
+
+
+_filings: dict[str, dict] = {}  # ticker -> latest 10-K text; refetched only on server restart
+
+
+def handle_ask(query: str, fetch=latest_10k, answer=ask) -> tuple[int, dict]:
+    """A question about the ticker's latest 10-K, answered with quotes from it."""
+    q = {k: v[0].strip() for k, v in parse_qs(query).items() if v[0].strip()}
+    if "ticker" not in q or "q" not in q:
+        return 400, {"error": "Enter a ticker and a question."}
+    return _with_filing(q["ticker"].upper(), fetch, lambda f: answer(f, q["q"][:2000]))
+
+
+def _with_filing(ticker: str, fetch, work) -> tuple[int, dict]:
+    """Run `work` on the ticker's latest 10-K (downloaded once), turning failures into readable errors."""
+    try:
+        if ticker not in _filings:
+            _filings[ticker] = fetch(ticker)
+        f = _filings[ticker]
+        return 200, {"name": f["name"], "filed": f["filed"], "url": f["url"], **work(f)}
+    except SystemExit as e:
+        return 400, {"error": str(e)}
+    except requests.RequestException:
+        return 502, {"error": "Couldn't reach SEC EDGAR. Try again in a minute."}
+    except (anthropic.AuthenticationError, TypeError) as e:
+        if isinstance(e, TypeError) and "authentication" not in str(e):  # the SDK's no-credentials error is a TypeError
+            raise
+        return 503, {"error": "No AI API key: set GEMINI_API_KEY (free tier) or ANTHROPIC_API_KEY, then restart the app and the server."}
+    except anthropic.APIError as e:
+        return 502, {"error": f"Claude API error: {e.message}"}
+    except gemini_errors.APIError as e:
+        if e.code == 429:
+            return 429, {"error": "Gemini's free-tier limit is used up for now. Wait a minute (or until tomorrow for the daily cap)."}
+        if e.code in (400, 401, 403) and "key" in str(e.message).lower():
+            return 503, {"error": "Gemini rejected the API key: check GEMINI_API_KEY, then restart the app and the server."}
+        return 502, {"error": f"Gemini API error: {e.message}"}
+
+
+_briefs: dict[str, dict] = {}  # ticker -> overview/bull/bear; a brief costs ~$0.30, so write each once per server run
+
+
+def handle_brief(query: str, fetch=latest_10k, write=brief) -> tuple[int, dict]:
+    """Overview, bull case and bear case from the ticker's latest 10-K, with quotes."""
+    ticker = parse_qs(query).get("ticker", [""])[0].strip().upper()
+    if not ticker:
+        return 400, {"error": "Enter a ticker."}
+    if ticker not in _briefs:
+        status, body = _with_filing(ticker, fetch, write)
+        if status != 200:
+            return status, body
+        _briefs[ticker] = body
+    return 200, _briefs[ticker]
+
+
+def handle_stock(query: str, fetch=fetch_facts, quote=fetch_price, closes=fetch_weekly_closes) -> tuple[int, dict]:
+    """Stock analysis page: ratios, quarterly/TTM/annual series and two years of weekly prices."""
+    ticker = parse_qs(query).get("ticker", [""])[0].strip().upper()
+    if not ticker:
+        return 400, {"error": "Enter a ticker."}
+    try:
+        if ticker not in _cache:
+            _cache[ticker] = fetch(ticker)
+        name, facts = _cache[ticker]
+        price, when = quote(ticker)
+        return 200, {**analyse_stock(name, facts, price, closes(ticker)), "price_note": f"live, {when}"}
+    except (SystemExit, ValueError) as e:
+        return 400, {"error": str(e)}
+    except requests.RequestException:
+        return 502, {"error": "Couldn't reach SEC EDGAR or the price feed. Try again in a minute."}
+
+
+def upcoming() -> tuple[dict, str]:
+    """Finnhub's calendar for the next 100 days and a note on where dates came from. Without a key, or if
+    Finnhub fails, it's empty and the page falls back to estimates from SEC filings."""
+    key = os.environ.get("FINNHUB_API_KEY")
+    if not key:
+        return {}, "no key"
+    with _calendar_lock:  # others wait here, then use what the first request fetched
+        # Keep a good calendar 6 hours; remember a failure for a minute, so a busy page doesn't retry on every
+        # request and dig deeper into the rate limit.
+        if not _calendar or time.time() - _calendar[0] > (6 * 3600 if _calendar[2] == "Finnhub" else 60):
+            today = date.today()
+            try:
+                _calendar[:] = [time.time(), fetch_calendar(today.isoformat(), (today + timedelta(days=100)).isoformat(), key), "Finnhub"]
+            except requests.RequestException as e:
+                status = getattr(e.response, "status_code", None)
+                reason = {401: "key rejected", 403: "key rejected", 429: "rate limit reached"}.get(status, "unreachable")
+                _calendar[:] = [time.time(), {}, f"Finnhub {reason}"]
+        return _calendar[1], _calendar[2]
+
+
+def handle_earnings(query: str, subs=fetch_submissions, fetch=fetch_facts, calendar=upcoming) -> tuple[int, dict]:
+    """Earnings page: past results releases with what was reported, and the expected next one."""
+    ticker = parse_qs(query).get("ticker", [""])[0].strip().upper()
+    if not ticker:
+        return 400, {"error": "Enter a ticker."}
+    try:
+        if ticker not in _submissions or time.time() - _submissions[ticker][0] > 3600:
+            _submissions[ticker] = (time.time(), subs(ticker))
+        name, _, recent = _submissions[ticker][1]
+        if ticker not in _cache:
+            _cache[ticker] = fetch(ticker)
+        reports = with_results(report_dates(recent), series(_cache[ticker][1]))
+        entries, note = calendar()
+        return 200, {"name": name, "ticker": ticker, "reports": reports[:8], "calendar_note": note,
+                     "next": from_calendar(entries.get(ticker), reports, next_report(reports))}
+    except (SystemExit, ValueError) as e:
+        return 400, {"error": str(e)}
+    except requests.RequestException:
+        return 502, {"error": "Couldn't reach SEC EDGAR. Try again in a minute."}
+
+
+class Handler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        url = urlparse(self.path)
+        if url.path == "/api/dcf":
+            status, body = handle_query(url.query)
+            self._send(status, "application/json", json.dumps(body).encode())
+        elif url.path == "/api/brief":
+            status, body = handle_brief(url.query)
+            self._send(status, "application/json", json.dumps(body).encode())
+        elif url.path == "/api/stock":
+            status, body = handle_stock(url.query)
+            self._send(status, "application/json", json.dumps(body).encode())
+        elif url.path == "/api/earnings":
+            status, body = handle_earnings(url.query)
+            self._send(status, "application/json", json.dumps(body).encode())
+        elif url.path == "/earnings":
+            self._send(200, "text/html; charset=utf-8", (PAGE.parent / "earnings.html").read_bytes())
+        elif url.path == "/themes.json":
+            self._send(200, "application/json", (PAGE.parent / "themes.json").read_bytes())
+        elif url.path == "/insights":
+            self._send(200, "text/html; charset=utf-8", (PAGE.parent / "insights.html").read_bytes())
+        elif url.path == "/stock":
+            self._send(200, "text/html; charset=utf-8", (PAGE.parent / "stock.html").read_bytes())
+        elif url.path == "/api/ask":
+            status, body = handle_ask(url.query)
+            self._send(status, "application/json", json.dumps(body).encode())
+        elif url.path == "/":
+            self._send(200, "text/html; charset=utf-8", PAGE.read_bytes())
+        else:
+            self._send(404, "text/plain", b"Not found")
+
+    def _send(self, status, content_type, body):
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        self.end_headers()
+        self.wfile.write(body)
+
+
+if __name__ == "__main__":
+    print("Scenario DCF on http://localhost:8000")
+    ThreadingHTTPServer(("127.0.0.1", 8000), Handler).serve_forever()

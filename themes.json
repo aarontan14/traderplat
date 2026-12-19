@@ -1,0 +1,42 @@
+{
+  "Big tech": [
+    "AAPL",
+    "MSFT",
+    "GOOGL",
+    "AMZN",
+    "META",
+    "NVDA"
+  ],
+  "Dividend payers": [
+    "KO",
+    "PG",
+    "JNJ",
+    "PEP",
+    "MCD",
+    "XOM"
+  ],
+  "Consumer": [
+    "COST",
+    "WMT",
+    "HD",
+    "NKE",
+    "SBUX",
+    "TGT"
+  ],
+  "Healthcare": [
+    "UNH",
+    "LLY",
+    "ABBV",
+    "MRK",
+    "PFE",
+    "TMO"
+  ],
+  "Banks & payments": [
+    "JPM",
+    "BAC",
+    "GS",
+    "V",
+    "MA",
+    "AXP"
+  ]
+}

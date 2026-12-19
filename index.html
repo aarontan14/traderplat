@@ -1,0 +1,303 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Scenario DCF</title>
+<style>
+  :root {
+    --page: #f9f9f9; --surface: #ffffff; --ink: #191919; --ink-2: #666666;
+    --grid: #e7e7e7; --axis: #c2c2c2; --border: rgba(11,11,11,0.10);
+    --bar: #257de0; --accent: #2370cd;
+    --cold: 35,112,205; --hot: 236,70,71; --mid: 239,239,239;   /* diverging: blue / gray / red */
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --page: #0b0b0b; --surface: #191919; --ink: #efefef; --ink-2: #9c9c9c;
+      --grid: #303030; --axis: #474747; --border: rgba(255,255,255,0.10);
+      --bar: #338ced; --accent: #519ced;
+      --cold: 51,140,237; --hot: 235,98,99; --mid: 56,56,56;
+    }
+  }
+  * { box-sizing: border-box; }
+  a { color: var(--accent); }
+  body { margin: 0; background: var(--page); color: var(--ink);
+         font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  main { max-width: 980px; margin: 0 auto; padding: 24px 20px 48px; }
+  h1 { font-size: 20px; margin: 0 0 4px; }
+  h2 { font-size: 14px; margin: 0 0 12px; }
+  .sub { color: var(--ink-2); margin: 0 0 20px; }
+  .card { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 16px; }
+  .inputs { display: flex; flex-wrap: wrap; gap: 12px; align-items: end; margin-bottom: 16px; }
+  label { display: flex; flex-direction: column; gap: 4px; color: var(--ink-2); font-size: 12px; }
+  input[type=text], input[type=number] { font: inherit; color: var(--ink); background: var(--page);
+    border: 1px solid var(--border); border-radius: 6px; padding: 7px 9px; width: 130px; }
+  button { font: inherit; font-weight: 600; color: #fff; background: var(--accent); border: 0;
+    border-radius: 6px; padding: 8px 16px; cursor: pointer; }
+  .sliders { display: grid; grid-template-columns: repeat(3, 1fr); gap: 20px; margin-bottom: 16px; }
+  .sliders label span { color: var(--ink); font-weight: 600; font-variant-numeric: tabular-nums; }
+  input[type=range] { width: 100%; accent-color: var(--accent); }
+  .error { color: #d03b3b; margin: 0 0 16px; }
+  .tiles { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin-bottom: 16px; }
+  .tile .label { color: var(--ink-2); font-size: 12px; }
+  .tile .value { font-size: 28px; font-weight: 650; font-variant-numeric: tabular-nums; }
+  .tile .meta { color: var(--ink-2); font-size: 12px; font-variant-numeric: tabular-nums; }
+  .tile.base { outline: 2px solid var(--accent); outline-offset: -1px; }
+  .reverse { margin-bottom: 16px; }
+  .reverse strong { font-size: 16px; }
+  .facts { color: var(--ink-2); font-size: 12px; margin-top: 8px; font-variant-numeric: tabular-nums; }
+  .row { display: grid; grid-template-columns: 1.1fr 1fr; gap: 12px; }
+  svg text { fill: var(--ink-2); font-size: 11px; }
+  .tip { position: fixed; pointer-events: none; background: var(--ink); color: var(--surface);
+    padding: 6px 8px; border-radius: 6px; font-size: 12px; display: none; white-space: nowrap; }
+  table.heat { border-collapse: separate; border-spacing: 2px; width: 100%; font-variant-numeric: tabular-nums; }
+  table.heat th { color: var(--ink-2); font-weight: 500; font-size: 11px; padding: 4px; }
+  table.heat td { text-align: center; padding: 8px 4px; border-radius: 4px; font-size: 13px; }
+  table.heat td.centre { outline: 2px solid var(--ink); outline-offset: -2px; font-weight: 700; }
+  .legend { display: flex; align-items: center; gap: 8px; color: var(--ink-2); font-size: 11px; margin-top: 8px; }
+  .legend .ramp { flex: 1; height: 8px; border-radius: 4px; }
+  details { margin-top: 10px; color: var(--ink-2); font-size: 12px; }
+  details table { border-collapse: collapse; margin-top: 6px; font-variant-numeric: tabular-nums; }
+  details td, details th { padding: 2px 10px 2px 0; text-align: right; }
+  .ask { margin-top: 12px; }
+  #ask-form { display: flex; gap: 8px; }
+  #ask-form input { flex: 1; width: auto; }
+  .answer { margin-top: 12px; white-space: pre-wrap; }
+  .answer sup { color: var(--accent); font-weight: 600; }
+  .quotes { margin: 10px 0 0; padding-left: 22px; color: var(--ink-2); font-size: 12px; }
+  .quotes li { margin-bottom: 6px; white-space: pre-wrap; }
+  @media (max-width: 720px) { .row, .sliders, .tiles { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<main>
+  <h1>Scenario DCF</h1>
+  <p class="sub">Free cash flow valuation from SEC filings. Not investment advice.
+    <a id="to-stock" href="/stock">Stock analysis &rarr;</a> · <a href="/insights">Insights &rarr;</a> · <a href="/earnings">Earnings &rarr;</a></p>
+
+  <form id="form">
+  <div class="inputs">
+    <label>Ticker <input type="text" name="ticker" value="AAPL" required></label>
+    <label>Share price ($) <input type="number" name="price" step="0.01" min="0.01" placeholder="live price"></label>
+    <label>Diluted shares (optional) <input type="number" name="shares" placeholder="if EDGAR lacks it"></label>
+    <button>Value it</button>
+  </div>
+
+  <div class="card sliders">
+    <label>Base growth, first 5 years <span id="growth-out">from revenue</span>
+      <input type="range" name="growth" min="-0.10" max="0.30" step="0.005" value="0.05"></label>
+    <label>Discount rate (WACC) <span id="discount-out">auto</span>
+      <input type="range" name="discount" min="0.05" max="0.15" step="0.0025" value="0.09"></label>
+    <label>Terminal growth <span id="terminal-out">2.5%</span>
+      <input type="range" name="terminal" min="0" max="0.04" step="0.0025" value="0.025"></label>
+  </div>
+  </form>
+
+  <p class="error" id="error" hidden></p>
+  <div id="results" hidden>
+    <h2 id="company" style="font-size:16px"></h2>
+    <div class="tiles" id="tiles"></div>
+    <div class="card reverse" id="reverse"></div>
+    <div class="row">
+      <div class="card">
+        <h2>Free cash flow to the firm, after stock compensation</h2>
+        <svg id="chart" width="100%" height="230" role="img" aria-label="Free cash flow by year"></svg>
+        <div class="facts" id="facts"></div>
+        <details><summary>Show as table</summary><table id="history-table"></table></details>
+      </div>
+      <div class="card">
+        <h2>Base-case value per share vs today's price</h2>
+        <table class="heat" id="heat"></table>
+        <div class="legend"><span>Below price</span><div class="ramp" id="ramp"></div><span>Above price</span></div>
+      </div>
+    </div>
+    <div class="card ask">
+      <h2>Ask the latest 10-K</h2>
+      <form id="ask-form">
+        <input type="text" name="q" maxlength="2000" autocomplete="off"
+               placeholder="e.g. What are the biggest risks? How much debt matures next year?">
+        <button>Ask</button>
+      </form>
+      <div class="facts" id="ask-meta"></div>
+      <div class="answer" id="answer"></div>
+      <ol class="quotes" id="quotes"></ol>
+    </div>
+  </div>
+</main>
+<div class="tip" id="tip"></div>
+
+<script>
+const $ = id => document.getElementById(id);
+const form = $("form");
+const startTicker = new URLSearchParams(location.search).get("ticker");  // linked from the stock page
+if (startTicker) form.ticker.value = startTicker;
+const linkStock = () => $("to-stock").href = "/stock?ticker=" + encodeURIComponent(form.ticker.value.trim());
+form.ticker.addEventListener("input", linkStock); linkStock();
+const pct = (x, d = 1) => (x * 100).toFixed(d) + "%";
+const money = x => "$" + x.toLocaleString(undefined, { maximumFractionDigits: 2, minimumFractionDigits: 2 });
+const dollars = x => "$" + Math.round(x).toLocaleString();  // valuations: cents would be false precision
+const vsPrice = (v, p) => (v >= p ? "+" : "") + pct(v / p - 1, 0) + " vs price";
+const billions = x => "$" + (x / 1e9).toFixed(1) + "B";
+let growthTouched = false, discountTouched = false, lastTicker = "", timer, seq = 0;
+
+function update() {
+  const f = new FormData(form);
+  if (f.get("ticker").trim().toUpperCase() !== lastTicker) growthTouched = discountTouched = false;  // new company: defaults again
+  const q = new URLSearchParams({
+    ticker: f.get("ticker"), price: f.get("price"), shares: f.get("shares"),
+    discount: discountTouched ? f.get("discount") : "", terminal: f.get("terminal"),
+    growth: growthTouched ? f.get("growth") : "",
+  });
+  const mine = ++seq, ticker = f.get("ticker").trim().toUpperCase();
+  const show = data => {
+    if (mine !== seq) return;  // a newer request was sent meanwhile: drop this out-of-order reply
+    $("error").hidden = !data.error;
+    $("results").hidden = !!data.error;
+    if (data.error) { $("error").textContent = data.error; return; }
+    lastTicker = ticker;
+    render(data);
+  };
+  fetch("/api/dcf?" + q).then(r => r.json()).then(show, () => show({ error: "The local server didn't answer. Is server.py running?" }));
+}
+
+function render(d) {
+  const base = d.scenarios[1];
+  const n = d.notes;
+  $("company").textContent = `${d.name} (${lastTicker}) at ${money(d.price)}, ${d.price_note}`;
+  form.growth.value = base.growth;
+  $("growth-out").textContent = `${pct(base.growth)} (${d.growth_note})`;
+  form.discount.value = base.discount;
+  $("discount-out").textContent = `${pct(base.discount)} (${d.discount_note})`;
+
+  $("tiles").innerHTML = d.scenarios.map(s => `
+    <div class="card tile ${s.label === "Base" ? "base" : ""}">
+      <div class="label">${s.label} case</div>
+      <div class="value">${s.value === null ? "n/a" : dollars(s.value)}</div>
+      <div class="meta">${s.value === null ? "WACC must exceed terminal growth" : vsPrice(s.value, d.price)} ·
+        growth ${pct(s.growth)} · terminal ${pct(s.terminal)}</div>
+    </div>`).join("");
+
+  const implied = d.implied_growth === null ? "a growth rate outside &minus;50% to +100%"
+    : `<strong>${pct(d.implied_growth)}</strong> free cash flow growth a year`;
+  $("reverse").innerHTML = `Reverse DCF: starting from FCF of ${billions(d.fcf)}, a price of ${money(d.price)}
+    implies ${implied} for 5 years, fading to ${pct(base.terminal)} by year 10 (${pct(base.discount)} WACC).
+    Your base case assumes ${pct(base.growth)}. Terminal value is ${pct(d.terminal_share, 0)} of the base-case value.`;
+
+  $("facts").innerHTML = [
+    `Starting FCF ${billions(d.fcf)}: ${n.fcf_method}` +
+      (n.margins.length ? ` (${n.margins.map(m => pct(m)).join(", ")})` : "") + `; FY${n.fcf_year.slice(0, 4)} was ${billions(d.fcf_latest)}.`,
+    `After ${billions(n.sbc)} stock compensation; ` +
+      (n.interest_added ? "after-tax interest added back." : "no interest data, so none added back."),
+    `Balance sheet ${n.balance_date}: cash and investments ${billions(d.cash)}, debt, leases and minority interests ${billions(d.debt)}.`,
+    `Shares ${(d.shares / 1e9).toFixed(2)}B (${n.shares_note}). End-of-year discounting.`,
+    ...(d.wacc_parts ? [`WACC ${pct(base.discount)}: ${pct(d.wacc_parts.equity_weight, 0)} equity at ` +
+      `${pct(d.wacc_parts.cost_of_equity)} (${pct(d.wacc_parts.risk_free, 2)} 10-yr Treasury on ${d.wacc_parts.rf_date} ` +
+      `+ beta ${d.wacc_parts.beta.toFixed(2)} &times; 5% risk premium), ${pct(1 - d.wacc_parts.equity_weight, 0)} debt at ` +
+      `${pct(d.wacc_parts.cost_of_debt)} before tax.`] : []),
+  ].join("<br>");
+  drawChart(d.history, d.fcf);
+  drawHeat(d.sensitivity, d.price);
+}
+
+function drawChart(history, normalized) {
+  // One slot per fiscal year for the last 10 years, so a year with no data shows as a gap, not a squeezed axis.
+  const byYear = Object.fromEntries(Object.entries(history).map(([e, v]) => [e.slice(0, 4), v]));
+  const last = Math.max(...Object.keys(byYear).map(Number));
+  const rows = Array.from({ length: 10 }, (_, i) => String(last - 9 + i)).map(y => [y, byYear[y] ?? null]);
+  const svg = $("chart"), W = svg.clientWidth || 440, H = 230, L = 52, R = 8, T = 22, B = 24;  // T leaves room for the normalized label
+  const vals = rows.map(r => r[1]).filter(v => v !== null).concat(normalized, 0);
+  const max = Math.max(...vals), min = Math.min(...vals);
+  const y = v => T + (max - v) / (max - min || 1) * (H - T - B);
+  const step = (W - L - R) / rows.length, bw = Math.min(36, step * 0.6);
+  let out = "";
+  for (let i = 0; i <= 4; i++) {           // recessive gridlines with $B ticks
+    const v = min + (max - min) * i / 4;
+    out += `<line x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}" stroke="var(--grid)"/>
+            <text x="${L - 6}" y="${y(v) + 4}" text-anchor="end">${(v / 1e9).toFixed(0)}B</text>`;
+  }
+  out += `<line x1="${L}" x2="${W - R}" y1="${y(0)}" y2="${y(0)}" stroke="var(--axis)"/>`;
+  rows.forEach(([year, v], i) => {
+    const x = L + step * i + (step - bw) / 2, y0 = y(0), y1 = y(v), r = Math.min(4, Math.abs(y1 - y0));
+    const dir = v >= 0 ? 1 : -1;           // round the data end only; the baseline end stays square
+    if (v !== null) out += `<path fill="var(--bar)" d="M${x},${y0} V${y1 + dir * r} Q${x},${y1} ${x + r},${y1} H${x + bw - r}
+            Q${x + bw},${y1} ${x + bw},${y1 + dir * r} V${y0} Z"/>`;
+    out += `<rect x="${L + step * i}" y="${T}" width="${step}" height="${H - T - B}" fill="transparent"
+              data-tip="FY${year}: ${v === null ? "no data in EDGAR" : billions(v)}"/>
+            <text x="${x + bw / 2}" y="${H - 6}" text-anchor="middle">${year}</text>`;
+  });
+  out += `<line x1="${L}" x2="${W - R}" y1="${y(normalized)}" y2="${y(normalized)}" stroke="var(--ink)"
+            stroke-width="1.5" stroke-dasharray="4 3"/>
+          <text x="${L + 4}" y="${y(normalized) - 5}" style="fill:var(--ink)">normalized ${billions(normalized)}</text>`;
+  svg.innerHTML = out;
+  $("history-table").innerHTML = "<tr><th>Year</th><th>FCF</th></tr>" +
+    rows.map(([y, v]) => `<tr><td>${y}</td><td>${v === null ? "no data" : billions(v)}</td></tr>`).join("");
+}
+
+// Diverging color: gray at today's price, blue above it, red below, saturating at +/-50%.
+function heatColor(value, price) {
+  const t = Math.max(-1, Math.min(1, (value / price - 1) / 0.5));
+  const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).split(",").map(Number);
+  const [a, b] = [css("--mid"), css(t >= 0 ? "--cold" : "--hot")];
+  const mix = a.map((c, i) => Math.round(c + (b[i] - c) * Math.abs(t)));
+  return { bg: `rgb(${mix})`, ink: Math.abs(t) > 0.55 ? "#fff" : "var(--ink)" };
+}
+
+function drawHeat(s, price) {
+  let html = `<tr><th>WACC \\ terminal</th>${s.terminals.map(t => `<th>${pct(t)}</th>`).join("")}</tr>`;
+  s.values.forEach((row, i) => {
+    html += `<tr><th>${pct(s.discounts[i])}</th>` + row.map((v, j) => {
+      if (v === null) return `<td data-tip="WACC must exceed terminal growth">—</td>`;
+      const c = heatColor(v, price);
+      return `<td class="${i === 2 && j === 2 ? "centre" : ""}" style="background:${c.bg};color:${c.ink}"
+        data-tip="${pct(s.discounts[i])} WACC, ${pct(s.terminals[j])} terminal: ${dollars(v)} (${vsPrice(v, price)})">
+        ${Math.round(v).toLocaleString()}</td>`;
+    }).join("") + "</tr>";
+  });
+  $("heat").innerHTML = html;
+  $("ramp").style.background = `linear-gradient(90deg, ${heatColor(0.5 * price, price).bg}, ${heatColor(price, price).bg}, ${heatColor(1.5 * price, price).bg})`;
+}
+
+// One tooltip for every element carrying data-tip.
+document.addEventListener("mousemove", e => {
+  const el = e.target.closest("[data-tip]"), tip = $("tip");
+  tip.style.display = el ? "block" : "none";
+  if (el) { tip.textContent = el.dataset.tip; tip.style.left = e.clientX + 12 + "px"; tip.style.top = e.clientY + 12 + "px"; }
+});
+
+form.addEventListener("submit", e => { e.preventDefault(); update(); });
+form.addEventListener("input", e => {
+  if (e.target.type !== "range") return;
+  if (e.target.name === "growth") growthTouched = true;
+  if (e.target.name === "discount") discountTouched = true;
+  $("discount-out").textContent = pct(+form.discount.value, 2).replace(/0%$/, "%");
+  $("terminal-out").textContent = pct(+form.terminal.value, 2).replace(/0%$/, "%");
+  if (!form.price.value || +form.price.value > 0) { clearTimeout(timer); timer = setTimeout(update, 120); }
+});
+
+// Filing chat: answers cite the filing; each superscript number points to a quoted passage below.
+const esc = t => t.replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+let askSeq = 0;
+$("ask-form").addEventListener("submit", async e => {
+  e.preventDefault();
+  const q = e.target.q.value.trim(), ticker = form.ticker.value.trim();
+  if (!q || !ticker) return;
+  const mine = ++askSeq;
+  $("ask-meta").textContent = "Reading the filing… the first question on a company takes up to a minute.";
+  $("answer").innerHTML = ""; $("quotes").innerHTML = "";
+  try {
+    const r = await fetch("/api/ask?" + new URLSearchParams({ ticker, q }));
+    const d = await r.json();
+    if (mine !== askSeq) return;
+    if (!r.ok) { $("ask-meta").textContent = d.error; return; }
+    const quotes = [];
+    $("answer").innerHTML = d.parts.map(p => esc(p.text) + p.quotes.map(qt =>
+      `<sup>[${quotes.push(qt)}]</sup>`).join("")).join("");
+    $("quotes").innerHTML = quotes.map(qt => `<li>&ldquo;${esc(qt)}&rdquo;</li>`).join("");
+    $("ask-meta").innerHTML = `From <a href="${esc(d.url)}" target="_blank" rel="noopener">${esc(d.name)} 10-K filed ${d.filed}</a>. Not investment advice.`;
+  } catch {
+    if (mine === askSeq) $("ask-meta").textContent = "Couldn't reach the local server.";
+  }
+});
+</script>
+</body>
+</html>

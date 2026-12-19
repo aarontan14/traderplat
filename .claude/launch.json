@@ -1,0 +1,15 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "dcf",
+      "runtimeExecutable": "powershell",
+      "runtimeArgs": [
+        "-NoProfile",
+        "-Command",
+        "foreach ($n in 'GEMINI_API_KEY','ANTHROPIC_API_KEY','LLM_PROVIDER','FINNHUB_API_KEY') { $v = [Environment]::GetEnvironmentVariable($n, 'User'); if ($v) { Set-Item \"env:$n\" $v } }; python server.py"
+      ],
+      "port": 8000
+    }
+  ]
+}

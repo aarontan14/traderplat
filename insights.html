@@ -1,0 +1,143 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Insights</title>
+<style>
+  :root {
+    --page: #f9f9f9; --surface: #ffffff; --ink: #191919; --ink-2: #666666;
+    --border: rgba(11,11,11,0.10); --s1: #257de0; --accent: #2370cd; --good: #006c10; --bad: #d03b3b;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --page: #0b0b0b; --surface: #191919; --ink: #efefef; --ink-2: #9c9c9c;
+      --border: rgba(255,255,255,0.10); --s1: #338ced; --accent: #519ced; --good: #0aac23; --bad: #eb6263;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--page); color: var(--ink);
+         font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  main { max-width: 1200px; margin: 0 auto; padding: 24px 20px 48px; }
+  h1 { font-size: 20px; margin: 0 0 4px; }
+  nav { display: flex; gap: 16px; margin-bottom: 16px; font-size: 13px; }
+  nav a { color: var(--ink-2); text-decoration: none; padding-bottom: 4px; }
+  nav a.on { color: var(--ink); font-weight: 600; border-bottom: 2px solid var(--accent); }
+  .sub { color: var(--ink-2); margin: 0 0 16px; }
+  .themes { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 16px; }
+  .themes button { font: inherit; font-weight: 500; color: var(--ink-2); background: var(--surface);
+                   border: 1px solid var(--border); border-radius: 999px; padding: 6px 14px; cursor: pointer; }
+  .themes button[aria-pressed=true] { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
+  .card { display: block; color: inherit; text-decoration: none; background: var(--surface);
+          border: 1px solid var(--border); border-radius: 10px; padding: 14px; }
+  a.card:hover { border-color: var(--accent); }
+  .top { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+  .ticker { font-weight: 700; }
+  .name { color: var(--ink-2); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .price { font-weight: 600; font-variant-numeric: tabular-nums; }
+  .chg { font-size: 12px; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .up { color: var(--good); } .down { color: var(--bad); }
+  svg { display: block; width: 100%; height: 56px; margin: 10px 0; overflow: visible; }
+  dl { margin: 0; display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; font-size: 12px;
+       font-variant-numeric: tabular-nums; }
+  dt { color: var(--ink-2); } dd { margin: 0; font-weight: 600; }
+  .muted { color: var(--ink-2); font-size: 12px; }
+  .tip { position: fixed; pointer-events: none; background: var(--ink); color: var(--surface); padding: 6px 8px;
+         border-radius: 6px; font-size: 12px; display: none; white-space: nowrap; font-variant-numeric: tabular-nums; }
+  @media (max-width: 900px) { .grid { grid-template-columns: repeat(2, 1fr); } }
+  @media (max-width: 560px) { .grid { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<main>
+  <h1>Insights</h1>
+  <p class="sub">Stocks grouped by theme. Financials from SEC filings, prices from Yahoo Finance. Not investment advice.</p>
+  <nav><a class="on" href="/insights">Insights</a><a href="/earnings">Earnings</a><a href="/stock">Analysis</a><a href="/">Valuation (DCF)</a></nav>
+  <div class="themes" id="themes" role="group" aria-label="Theme"></div>
+  <div class="grid" id="grid"></div>
+</main>
+<div class="tip" id="tip"></div>
+<script>
+// shortcut: themes are a fixed list in themes.json; add a saved, editable watchlist when one list stops being enough.
+let THEMES = {};
+const cache = {};  // ticker -> promise of /api/stock data, so switching back to a theme is instant
+let shown = 0;     // guards against a slow theme's cards landing after the user picked another
+
+const esc = s => String(s).replace(/[&<>"]/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
+const pct = v => v == null ? "—" : (v * 100).toFixed(1) + "%";
+const times = v => v == null || v <= 0 ? "—" : v.toFixed(1) + "×";
+
+function load(ticker) {
+  return cache[ticker] ??= fetch("/api/stock?ticker=" + ticker)
+    .then(r => r.json()).then(d => { if (d.error) throw new Error(d.error); return d; });
+}
+
+function spark(closes) {
+  // Last 52 weekly closes. One series, so no legend; the change figure above names what it shows.
+  const dates = Object.keys(closes).sort().slice(-52), v = dates.map(d => closes[d]);
+  const lo = Math.min(...v), hi = Math.max(...v), W = 300, H = 56;
+  const x = i => i / (v.length - 1) * W, y = p => H - 2 - (p - lo) / (hi - lo || 1) * (H - 4);
+  const line = v.map((p, i) => `${i ? "L" : "M"}${x(i).toFixed(1)},${y(p).toFixed(1)}`).join("");
+  return {dates, v, svg: `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" aria-hidden="true">
+    <path d="${line}" fill="none" stroke="var(--s1)" stroke-width="2" vector-effect="non-scaling-stroke"/>
+    <circle r="4" fill="var(--s1)" stroke="var(--surface)" stroke-width="2" style="display:none"/></svg>`};
+}
+
+function card(t, d) {
+  const s = d.summary, sp = spark(d.closes);
+  const chg = sp.v.length > 1 ? sp.v.at(-1) / sp.v[0] - 1 : null;
+  const el = document.createElement("a");
+  el.className = "card"; el.href = "/stock?ticker=" + t;
+  el.innerHTML = `<div class="top"><span class="ticker">${t}</span><span class="price">$${d.price.toFixed(2)}</span></div>
+    <div class="top"><span class="name">${esc(d.name)}</span>
+      <span class="chg ${chg >= 0 ? "up" : "down"}">${chg == null ? "" : (chg >= 0 ? "+" : "") + pct(chg) + " 1y"}</span></div>
+    ${sp.svg}
+    <dl><div><dt>P/E</dt><dd>${times(s.pe)}</dd></div><div><dt>FCF yield</dt><dd>${pct(s.fcf_yield)}</dd></div>
+        <div><dt>Revenue YoY</dt><dd>${pct(s.revenue_growth)}</dd></div></dl>`;
+  hover(el.querySelector("svg"), sp);
+  return el;
+}
+
+function hover(svg, {dates, v}) {
+  // Hover tooltip: nearest week's date and close, with a dot on the line.
+  const dot = svg.querySelector("circle"), tip = document.getElementById("tip");
+  svg.addEventListener("mousemove", e => {
+    const r = svg.getBoundingClientRect(), i = Math.round((e.clientX - r.left) / r.width * (v.length - 1));
+    const lo = Math.min(...v), hi = Math.max(...v);
+    dot.setAttribute("cx", i / (v.length - 1) * 300); dot.setAttribute("cy", 54 - (v[i] - lo) / (hi - lo || 1) * 52);
+    dot.style.display = ""; tip.style.display = "block";
+    tip.textContent = `Week of ${dates[i]}: $${v[i].toFixed(2)}`;
+    tip.style.left = e.clientX + 12 + "px"; tip.style.top = e.clientY - 34 + "px";
+  });
+  svg.addEventListener("mouseleave", () => { dot.style.display = "none"; tip.style.display = "none"; });
+}
+
+function show(theme) {
+  const mine = ++shown, grid = document.getElementById("grid");
+  document.querySelectorAll("#themes button").forEach(b => b.setAttribute("aria-pressed", b.textContent === theme));
+  history.replaceState(null, "", "/insights?theme=" + encodeURIComponent(theme));
+  grid.innerHTML = "";
+  for (const t of THEMES[theme]) {
+    const slot = document.createElement("div");  // placeholder keeps the theme's order as cards arrive
+    slot.className = "card"; slot.innerHTML = `<span class="ticker">${t}</span><p class="muted">Loading…</p>`;
+    grid.append(slot);
+    load(t).then(d => { if (mine === shown) slot.replaceWith(card(t, d)); },
+                 e => { if (mine === shown) slot.querySelector("p").textContent = e.message; });
+  }
+}
+
+fetch("/themes.json").then(r => r.json()).then(t => {
+  THEMES = t;
+  const bar = document.getElementById("themes");
+  for (const name of Object.keys(THEMES)) {
+    const b = document.createElement("button");
+    b.type = "button"; b.textContent = name; b.onclick = () => show(name);
+    bar.append(b);
+  }
+  const asked = new URLSearchParams(location.search).get("theme");
+  show(THEMES[asked] ? asked : Object.keys(THEMES)[0]);
+});
+</script>
+</body>
+</html>

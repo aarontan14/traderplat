@@ -1,0 +1,289 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Stock analysis</title>
+<style>
+  :root {
+    --page: #f9f9f9; --surface: #ffffff; --ink: #191919; --ink-2: #666666;
+    --grid: #e7e7e7; --axis: #c2c2c2; --border: rgba(11,11,11,0.10);
+    --s1: #257de0; --s2: #f47230; --accent: #2370cd; --good: #006c10; --bad: #d03b3b;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --page: #0b0b0b; --surface: #191919; --ink: #efefef; --ink-2: #9c9c9c;
+      --grid: #303030; --axis: #474747; --border: rgba(255,255,255,0.10);
+      --s1: #338ced; --s2: #e76624; --accent: #519ced; --good: #0aac23; --bad: #eb6263;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--page); color: var(--ink);
+         font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  main { max-width: 1200px; margin: 0 auto; padding: 24px 20px 48px; }
+  h1 { font-size: 20px; margin: 0 0 4px; }
+  h2 { font-size: 13px; margin: 0 0 8px; }
+  nav { display: flex; gap: 16px; margin-bottom: 16px; font-size: 13px; }
+  nav a { color: var(--ink-2); text-decoration: none; padding-bottom: 4px; }
+  nav a.on { color: var(--ink); font-weight: 600; border-bottom: 2px solid var(--accent); }
+  .sub { color: var(--ink-2); margin: 0 0 16px; }
+  .card { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 14px; }
+  form { display: flex; gap: 8px; margin-bottom: 16px; }
+  input { font: inherit; color: var(--ink); background: var(--surface); border: 1px solid var(--border);
+          border-radius: 6px; padding: 7px 9px; width: 130px; }
+  button { font: inherit; font-weight: 600; color: #fff; background: var(--accent); border: 0;
+           border-radius: 6px; padding: 8px 16px; cursor: pointer; }
+  .error { color: var(--bad); }
+  .meta { color: var(--ink-2); font-size: 12px; }
+  .strip { display: grid; grid-template-columns: repeat(5, 1fr); gap: 20px; margin: 12px 0 16px; }
+  .strip dl { margin: 0; font-size: 12px; font-variant-numeric: tabular-nums; }
+  .strip div { display: flex; justify-content: space-between; gap: 8px; padding: 3px 0;
+               border-bottom: 1px dashed var(--border); }
+  .strip dt { color: var(--ink-2); }
+  .strip dd { margin: 0; font-weight: 600; }
+  .toggle { display: flex; justify-content: center; margin-bottom: 14px; }
+  .toggle div { display: inline-flex; background: var(--surface); border: 1px solid var(--border);
+                border-radius: 8px; padding: 3px; }
+  .toggle button { background: none; color: var(--ink-2); font-weight: 500; padding: 6px 14px; }
+  .toggle button[aria-pressed=true] { background: var(--accent); color: #fff; }
+  .grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; }
+  .chart h2 { display: flex; justify-content: space-between; align-items: baseline; }
+  .chart h2 span { color: var(--ink-2); font-weight: 500; font-variant-numeric: tabular-nums; }
+  .key { display: flex; gap: 12px; font-size: 11px; color: var(--ink-2); margin: -4px 0 4px; }
+  .key i { display: inline-block; width: 8px; height: 8px; border-radius: 2px; margin-right: 4px; }
+  svg { display: block; width: 100%; height: 150px; overflow: visible; }
+  svg text { fill: var(--ink-2); font-size: 10px; }
+  .empty { height: 150px; display: grid; place-items: center; color: var(--ink-2); font-size: 12px; }
+  .tip { position: fixed; pointer-events: none; background: var(--ink); color: var(--surface); padding: 6px 8px;
+         border-radius: 6px; font-size: 12px; display: none; white-space: nowrap; font-variant-numeric: tabular-nums; }
+  details { margin-top: 16px; font-size: 12px; color: var(--ink-2); }
+  details table { border-collapse: collapse; margin-top: 8px; font-variant-numeric: tabular-nums; }
+  details td, details th { padding: 3px 10px; text-align: right; border-bottom: 1px solid var(--border); }
+  details th:first-child, details td:first-child { text-align: left; }
+  a { color: var(--accent); }
+  .brief { margin-top: 16px; }
+  .brief p { margin: 0 0 12px; }
+  .cases { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  .case { border-radius: 8px; padding: 12px; border: 1px solid; }
+  .case h2 { text-transform: uppercase; letter-spacing: .04em; font-size: 11px; }
+  .case.bull { border-color: color-mix(in srgb, var(--good) 45%, transparent); background: color-mix(in srgb, var(--good) 10%, transparent); }
+  .case.bear { border-color: color-mix(in srgb, var(--bad) 45%, transparent); background: color-mix(in srgb, var(--bad) 10%, transparent); }
+  .case.bull h2 { color: var(--good); } .case.bear h2 { color: var(--bad); }
+  .brief sup { color: var(--accent); font-weight: 600; }
+  .quotes { margin: 12px 0 0; padding-left: 22px; color: var(--ink-2); font-size: 12px; }
+  .quotes li { margin-bottom: 4px; white-space: pre-wrap; }
+  @media (max-width: 900px) { .cases { grid-template-columns: 1fr; } .grid { grid-template-columns: repeat(2, 1fr); } .strip { grid-template-columns: repeat(2, 1fr); } }
+</style>
+</head>
+<body>
+<main>
+  <h1>Stock analysis</h1>
+  <p class="sub">Financials from SEC filings, prices from Yahoo Finance. Not investment advice.</p>
+  <nav><a href="/insights">Insights</a><a href="/earnings">Earnings</a><a class="on" id="nav-stock" href="/stock">Analysis</a><a id="nav-dcf" href="/">Valuation (DCF)</a></nav>
+  <form id="form"><input type="text" name="ticker" value="AAPL" aria-label="Ticker" required><button>Analyse</button></form>
+  <p class="error" id="error" hidden></p>
+  <div id="results" hidden>
+    <h2 id="company" style="font-size:16px;margin:0"></h2>
+    <div class="meta" id="note"></div>
+    <div class="card strip" id="strip"></div>
+    <div class="toggle"><div role="group" aria-label="Period">
+      <button type="button" data-p="quarterly" aria-pressed="true">Quarterly</button>
+      <button type="button" data-p="ttm" aria-pressed="false">Trailing 12 months</button>
+      <button type="button" data-p="annual" aria-pressed="false">Annual</button>
+    </div></div>
+    <div class="grid" id="grid"></div>
+    <div class="card brief">
+      <h2>Company overview</h2>
+      <div class="meta" id="brief-meta"></div>
+      <p id="overview"></p>
+      <div class="cases">
+        <div class="case bull"><h2>Bull case</h2><div id="bull"></div></div>
+        <div class="case bear"><h2>Bear case</h2><div id="bear"></div></div>
+      </div>
+      <ol class="quotes" id="brief-quotes"></ol>
+    </div>
+    <details><summary>Show the numbers as a table</summary><table id="table"></table></details>
+  </div>
+</main>
+<div class="tip" id="tip"></div>
+
+<script>
+const $ = id => document.getElementById(id);
+const form = $("form"), tip = $("tip");
+let data, period = "quarterly", seq = 0;
+
+const pct = x => x == null ? "n/a" : (x * 100).toFixed(1) + "%";
+const times = x => x == null ? "n/a" : x.toFixed(1) + "×";
+const big = x => {
+  if (x == null) return "n/a";
+  const a = Math.abs(x), s = x < 0 ? "-" : "";
+  return a >= 1e12 ? `${s}$${(a / 1e12).toFixed(2)}T` : a >= 1e9 ? `${s}$${(a / 1e9).toFixed(1)}B`
+       : a >= 1e6 ? `${s}$${(a / 1e6).toFixed(0)}M` : `${s}$${a.toFixed(2)}`;
+};
+const count = x => x >= 1e9 ? (x / 1e9).toFixed(2) + "B" : (x / 1e6).toFixed(0) + "M";
+const perShare = x => "$" + x.toFixed(2);
+const label = (end, p) => {
+  const [y, m] = end.split("-");
+  return p === "annual" ? "FY" + y.slice(2) : `Q${Math.ceil(+m / 3)} ${y.slice(2)}`;  // calendar quarter of the period end
+};
+
+// Each chart: title, series keys (one or two), number format. Bars for amounts, lines for ratios.
+const CHARTS = [
+  ["Revenue", ["revenue"], big], ["Operating income", ["operating_income"], big],
+  ["Net income", ["net_income"], big], ["EBITDA", ["ebitda"], big],
+  ["Free cash flow", ["fcf"], big], ["Free cash flow after stock comp", ["fcf_after_sbc"], big],
+  ["Earnings per share (diluted)", ["eps"], perShare], ["Margins", ["operating_margin", "net_margin"], pct, "line"],
+  ["Cash vs debt", ["cash", "debt"], big], ["Diluted shares", ["shares"], count],
+  ["Dividends per share", ["dps"], perShare], ["Stock-based compensation", ["sbc"], big],
+  ["Buybacks", ["buybacks"], big], ["Dividends paid", ["dividends_paid"], big],
+];
+const NAMES = { operating_margin: "Operating", net_margin: "Net", cash: "Cash", debt: "Debt" };
+
+form.addEventListener("submit", e => { e.preventDefault(); load(); });
+document.querySelectorAll(".toggle button").forEach(b => b.addEventListener("click", () => {
+  period = b.dataset.p;
+  document.querySelectorAll(".toggle button").forEach(x => x.setAttribute("aria-pressed", x === b));
+  drawAll();
+}));
+
+async function load() {
+  const ticker = form.ticker.value.trim().toUpperCase(), mine = ++seq;
+  history.replaceState(null, "", "/stock?ticker=" + encodeURIComponent(ticker));
+  $("nav-dcf").href = "/?ticker=" + encodeURIComponent(ticker);
+  $("error").hidden = true;
+  try {
+    const r = await fetch("/api/stock?" + new URLSearchParams({ ticker }));
+    const d = await r.json();
+    if (mine !== seq) return;
+    if (!r.ok) { $("error").textContent = d.error; $("error").hidden = false; $("results").hidden = true; return; }
+    data = d; render(); loadBrief(ticker, mine);
+  } catch {
+    if (mine === seq) { $("error").textContent = "Couldn't reach the local server."; $("error").hidden = false; }
+  }
+}
+
+function render() {
+  const s = data.summary;
+  $("company").textContent = `${data.name} at $${data.price.toFixed(2)}`;
+  $("note").textContent = `Price ${data.price_note}. Ratios use the last four reported quarters; balance sheet at ${data.balance_date}.`;
+  const group = (title, rows) => `<dl><h2>${title}</h2>${rows.map(([k, v]) =>
+    `<div><dt>${k}</dt><dd>${v}</dd></div>`).join("")}</dl>`;
+  $("strip").innerHTML = [
+    group("Valuation", [["Market cap", big(s.market_cap)], ["P/E", times(s.pe)], ["Price / sales", times(s.ps)],
+                        ["EV / EBITDA", times(s.ev_ebitda)], ["Price / book", times(s.pb)]]),
+    group("Cash flow", [["FCF yield", pct(s.fcf_yield)], ["FCF yield after stock comp", pct(s.fcf_after_sbc_yield)],
+                        ["Stock comp as share of FCF", pct(s.sbc_share_of_fcf)]]),
+    group("Margins & growth", [["Operating margin", pct(s.operating_margin)], ["Net margin", pct(s.net_margin)],
+                               ["Revenue growth (quarter, YoY)", pct(s.revenue_growth)],
+                               ["Earnings growth (quarter, YoY)", pct(s.earnings_growth)]]),
+    group("Balance sheet", [["Cash & investments", big(s.cash)], ["Debt", big(s.debt)], ["Net cash", big(s.net_cash)]]),
+    group("Dividend", [["Yield", pct(s.dividend_yield)], ["Payout ratio", pct(s.payout)]]),
+  ].join("");
+  $("results").hidden = false;
+  drawAll();
+}
+
+function drawAll() {
+  const priceCard = `<div class="card chart"><h2>Price, 2 years weekly <span></span></h2>${priceChart()}</div>`;
+  $("grid").innerHTML = priceCard + CHARTS.map(([title, keys, fmt, kind]) => {
+    const series = keys.map(k => data.series[k]?.[period] || {});
+    const ends = [...new Set(series.flatMap(Object.keys))].sort();
+    if (!ends.length) return `<div class="card chart"><h2>${title}</h2><div class="empty">Not in this company's filings</div></div>`;
+    const last = series[0][ends[ends.length - 1]];
+    const key = keys.length > 1 ? `<div class="key">${keys.map((k, i) =>
+      `<span><i style="background:var(--s${i + 1})"></i>${NAMES[k]}</span>`).join("")}</div>` : "";
+    return `<div class="card chart"><h2>${title} <span>${last == null ? "" : fmt(last)}</span></h2>${key}` +
+           chart(ends, series, fmt, kind, keys) + `</div>`;
+  }).join("");
+  drawTable();
+}
+
+// Bars (or lines) on a shared zero baseline; negative values hang below it.
+function chart(ends, series, fmt, kind, keys) {
+  const W = 260, H = 150, L = 4, T = 6, B = 18;
+  const vals = series.flatMap(s => ends.map(e => s[e]).filter(v => v != null));
+  const lo = Math.min(0, ...vals), hi = Math.max(0, ...vals) || 1;
+  const y = v => T + (hi - v) / (hi - lo) * (H - T - B);
+  const slot = (W - L) / ends.length, n = series.length, gap = 2;
+  const bw = Math.max(1, (slot - 4) / n - (n > 1 ? gap : 0));
+  let marks = "";
+  series.forEach((s, i) => {
+    if (kind === "line") {
+      const pts = ends.map((e, j) => s[e] == null ? null : [L + slot * (j + 0.5), y(s[e])]).filter(Boolean);
+      marks += `<polyline fill="none" stroke="var(--s${i + 1})" stroke-width="2" points="${pts.map(p => p.join(",")).join(" ")}"/>`;
+    } else {
+      ends.forEach((e, j) => {
+        if (s[e] == null) return;
+        const x = L + slot * j + 2 + i * (bw + gap), top = Math.min(y(s[e]), y(0)), h = Math.max(1, Math.abs(y(s[e]) - y(0)));
+        marks += `<rect x="${x}" y="${top}" width="${bw}" height="${h}" rx="${Math.min(2, bw / 2)}" fill="var(--s${i + 1})"/>`;
+      });
+    }
+  });
+  const hits = ends.map((e, j) => `<rect class="hit" x="${L + slot * j}" y="0" width="${slot}" height="${H}" fill="transparent"
+    data-tip="${label(e, period)} (${e})${series.map((s, i) => `<br>${keys.length > 1 ? NAMES[keys[i]] + ": " : ""}${s[e] == null ? "n/a" : fmt(s[e])}`).join("")}"/>`).join("");
+  const step = Math.ceil(ends.length / 5);
+  const ticks = ends.map((e, j) => j % step ? "" : `<text x="${L + slot * (j + 0.5)}" y="${H - 4}" text-anchor="middle">${label(e, period)}</text>`).join("");
+  const scale = `<line x1="${L}" x2="${W}" y1="${y(hi)}" y2="${y(hi)}" stroke="var(--grid)"/>
+    <text x="${L}" y="${y(hi) + 10}">${fmt(hi)}</text>` +
+    (lo < 0 ? `<text x="${L}" y="${y(lo) - 3}">${fmt(lo)}</text>` : "");
+  return `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="${keys.join(", ")} by period">
+    ${scale}<line x1="${L}" x2="${W}" y1="${y(0)}" y2="${y(0)}" stroke="var(--axis)"/>${marks}${ticks}${hits}</svg>`;
+}
+
+function priceChart() {
+  const ends = Object.keys(data.closes).sort(), v = ends.map(e => data.closes[e]);
+  if (!ends.length) return `<div class="empty">No price history</div>`;
+  const W = 260, H = 150, T = 6, B = 18, lo = Math.min(...v), hi = Math.max(...v);
+  const x = j => j / (ends.length - 1) * W, y = p => T + (hi - p) / (hi - lo || 1) * (H - T - B);
+  const hits = ends.map((e, j) => `<rect x="${x(j) - W / ends.length / 2}" y="0" width="${W / ends.length}" height="${H}"
+    fill="transparent" data-tip="Week of ${e}<br>$${v[j].toFixed(2)}"/>`).join("");
+  return `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="Weekly closing price">
+    <polyline fill="none" stroke="var(--s1)" stroke-width="2" points="${v.map((p, j) => `${x(j)},${y(p)}`).join(" ")}"/>
+    <text x="0" y="${H - 4}">${ends[0]}</text><text x="${W}" y="${H - 4}" text-anchor="end">${ends[ends.length - 1]}</text>
+    <text x="${W}" y="${y(hi) + 10}" text-anchor="end">$${hi.toFixed(0)}</text><text x="${W}" y="${y(lo) - 3}" text-anchor="end">$${lo.toFixed(0)}</text>
+    ${hits}</svg>`;
+}
+
+function drawTable() {
+  const ends = Object.keys(data.series.revenue?.[period] || data.series.net_income[period]).slice(-8);
+  $("table").innerHTML = `<tr><th></th>${ends.map(e => `<th>${label(e, period)}</th>`).join("")}</tr>` +
+    CHARTS.flatMap(([title, keys, fmt]) => keys.map(k => `<tr><td>${keys.length > 1 ? title + ": " + NAMES[k] : title}</td>${
+      ends.map(e => `<td>${data.series[k]?.[period]?.[e] == null ? "" : fmt(data.series[k][period][e])}</td>`).join("")}</tr>`)).join("");
+}
+
+// Written by the AI (Claude or Gemini) from the latest 10-K; each superscript number points to a quoted passage. Loads after the
+// numbers because writing it takes up to a minute.
+const esc = t => t.replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+async function loadBrief(ticker, mine) {
+  for (const id of ["overview", "bull", "bear", "brief-quotes"]) $(id).innerHTML = "";
+  $("brief-meta").textContent = "Reading the latest 10-K… this takes up to a minute the first time.";
+  try {
+    const r = await fetch("/api/brief?" + new URLSearchParams({ ticker }));
+    const d = await r.json();
+    if (mine !== seq) return;
+    if (!r.ok) { $("brief-meta").textContent = d.error; return; }
+    const quotes = [];
+    const show = parts => parts.map(p => esc(p.text) + p.quotes.map(q => `<sup>[${quotes.push(q)}]</sup>`).join("")).join("");
+    $("overview").innerHTML = show(d.overview); $("bull").innerHTML = show(d.bull); $("bear").innerHTML = show(d.bear);
+    $("brief-quotes").innerHTML = quotes.map(q => `<li>&ldquo;${esc(q)}&rdquo;</li>`).join("");
+    $("brief-meta").innerHTML = `Written by ${d.provider === "gemini" ? "Gemini" : "Claude"} from <a href="${esc(d.url)}" target="_blank" rel="noopener">${esc(d.name)}'s 10-K filed ${d.filed}</a>. Numbered quotes below are the passages each claim rests on.`;
+  } catch {
+    if (mine === seq) $("brief-meta").textContent = "Couldn't reach the local server.";
+  }
+}
+
+// One tooltip for every chart: whichever hit-area the pointer is over.
+document.addEventListener("mousemove", e => {
+  const t = e.target.closest("[data-tip]");
+  if (!t) { tip.style.display = "none"; return; }
+  tip.innerHTML = t.dataset.tip; tip.style.display = "block";
+  tip.style.left = Math.min(e.clientX + 12, innerWidth - tip.offsetWidth - 8) + "px";
+  tip.style.top = e.clientY + 12 + "px";
+});
+
+const start = new URLSearchParams(location.search).get("ticker");
+if (start) form.ticker.value = start;
+load();
+</script>
+</body>
+</html>
