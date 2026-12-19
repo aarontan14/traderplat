@@ -755,3 +755,47 @@ def test_eval_grader_recognises_a_declined_answer():
     assert declined("The filing doesn't mention the CEO's favourite team.")
     assert declined("This information is not disclosed in the 10-K.")
     assert not declined("The CEO supports the Lakers.")
+
+
+def _frame(*rows):
+    """A frames API body from (cik, name, value) rows."""
+    return {"data": [{"cik": c, "entityName": n, "val": v} for c, n, v in rows]}
+
+
+def test_screen_rows_use_each_companys_latest_full_year():
+    from screener import screen_rows
+    f = {  # (metric, period) -> frame
+        ("revenue", 2026): _frame((1, "June Co", 120)),                       # fiscal year ends mid-2026
+        ("revenue", 2025): _frame((1, "June Co", 100), (2, "Dec Co", 220)),
+        ("revenue", 2024): _frame((2, "Dec Co", 200), (3, "Shell Co", 0)),
+        ("net_income", 2026): _frame((1, "June Co", 24)),
+        ("net_income", 2025): _frame((1, "June Co", 18), (2, "Dec Co", -11)),
+        ("ocf", 2026): _frame((1, "June Co", 30)), ("ocf", 2025): _frame((2, "Dec Co", 40)),
+        ("capex", 2026): _frame((1, "June Co", 6)), ("capex", 2025): _frame((2, "Dec Co", 10)),
+        ("cash", None): _frame((1, "June Co", 50), (2, "Dec Co", 5)),
+        ("investments", None): _frame((1, "June Co", 10)),
+        ("debt", None): _frame((1, "June Co", 20), (2, "Dec Co", 30)),
+        ("shares", None): _frame((1, "June Co", 10)),
+    }
+    rows = {r["ticker"]: r for r in screen_rows(f, {1: "JUNE", 2: "DEC"}, years=(2026, 2025, 2024))}
+    assert set(rows) == {"JUNE", "DEC"}  # no ticker (CIK 3) or no usable revenue: left out
+    june, dec = rows["JUNE"], rows["DEC"]
+    assert june["year"] == 2026 and june["revenue"] == 120 and june["revenue_growth"] == pytest.approx(0.2)
+    assert june["net_margin"] == pytest.approx(0.2) and june["fcf_margin"] == pytest.approx(0.2)
+    assert june["net_cash"] == 40 and june["shares"] == 10 and june["net_income"] == 24 and june["fcf"] == 24
+    assert dec["year"] == 2025 and dec["revenue_growth"] == pytest.approx(0.1) and dec["net_margin"] == pytest.approx(-0.05)
+    assert dec["net_cash"] == -25 and dec["shares"] is None
+
+
+def test_screen_revenue_takes_the_largest_of_the_revenue_tags():
+    from screener import merge_max
+    assert merge_max([_frame((1, "A", 80), (2, "B", 5)), _frame((1, "A", 100))]) == {1: ("A", 100), 2: ("B", 5)}
+
+
+def test_api_prices_returns_prices_for_up_to_50_tickers():
+    import server
+    server._quotes.clear()
+    quote = lambda t: {"AAA": (10.0, "now"), "BBB": (20.0, "now")}[t] if t != "BAD" else (_ for _ in ()).throw(SystemExit("x"))
+    status, body = server.handle_prices("tickers=AAA,bbb,BAD", quote)
+    assert status == 200 and body == {"AAA": 10.0, "BBB": 20.0, "BAD": None}
+    assert server.handle_prices("tickers=" + ",".join(f"T{i}" for i in range(51)), quote)[0] == 400

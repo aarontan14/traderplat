@@ -20,6 +20,8 @@ from main import analyse, market_inputs
 from earnings import fetch_calendar, from_calendar, next_report, report_dates, with_results
 from edgar import fetch_submissions
 from stock import analyse_stock, series
+from screener import fetch_screen
+from concurrent.futures import ThreadPoolExecutor
 
 PAGE = Path(__file__).with_name("index.html")
 _cache: dict[str, tuple[str, dict]] = {}  # ticker -> (name, facts); EDGAR data changes quarterly
@@ -27,6 +29,8 @@ _calendar: list = []  # [fetched at, {symbol: entry}, note]: one Finnhub pass fo
 _calendar_lock = threading.Lock()  # the page loads companies in parallel; only one request may fetch the calendar
 _submissions: dict[str, tuple[float, tuple]] = {}  # ticker -> (fetched at, filings); an hour, to catch new releases
 _quotes: dict[str, tuple[float, float, str]] = {}  # ticker -> (fetched at, price, as-of); slider moves reuse it
+_screen: list = []  # [fetched at, result]: the whole-market screen, rebuilt every 12 hours
+_screen_lock = threading.Lock()
 _markets: dict[str, tuple[float, dict | None]] = {}  # ticker -> (fetched at, CAPM inputs or None if unavailable)
 
 
@@ -186,6 +190,33 @@ def handle_earnings(query: str, subs=fetch_submissions, fetch=fetch_facts, calen
         return 502, {"error": "Couldn't reach SEC EDGAR. Try again in a minute."}
 
 
+def handle_screen(fetch=fetch_screen) -> tuple[int, dict]:
+    with _screen_lock:  # ~40 SEC requests; one build at a time
+        if not _screen or time.monotonic() - _screen[0] > 12 * 3600:
+            try:
+                _screen[:] = [time.monotonic(), fetch()]
+            except requests.RequestException:
+                return 502, {"error": "Couldn't reach SEC EDGAR. Try again in a minute."}
+    return 200, _screen[1]
+
+
+def handle_prices(query: str, quote=fetch_price) -> tuple[int, dict]:
+    """Prices for the screen's top results. Capped at 50: Yahoo is unofficial, so the app asks for little."""
+    tickers = [t.strip().upper() for t in parse_qs(query).get("tickers", [""])[0].split(",") if t.strip()]
+    if len(tickers) > 50:
+        return 400, {"error": "At most 50 tickers."}
+
+    def one(t):
+        if time.monotonic() - _quotes.get(t, (-1e9,))[0] > 900:
+            try:
+                _quotes[t] = (time.monotonic(), *quote(t))
+            except (SystemExit, requests.RequestException, KeyError, TypeError, ValueError):
+                return None
+        return _quotes[t][1]
+    with ThreadPoolExecutor(8) as pool:
+        return 200, dict(zip(tickers, pool.map(one, tickers)))
+
+
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         url = urlparse(self.path)
@@ -201,6 +232,14 @@ class Handler(BaseHTTPRequestHandler):
         elif url.path == "/api/earnings":
             status, body = handle_earnings(url.query)
             self._send(status, "application/json", json.dumps(body).encode())
+        elif url.path == "/api/screen":
+            status, body = handle_screen()
+            self._send(status, "application/json", json.dumps(body).encode())
+        elif url.path == "/api/prices":
+            status, body = handle_prices(url.query)
+            self._send(status, "application/json", json.dumps(body).encode())
+        elif url.path == "/screener":
+            self._send(200, "text/html; charset=utf-8", (PAGE.parent / "screener.html").read_bytes())
         elif url.path == "/earnings":
             self._send(200, "text/html; charset=utf-8", (PAGE.parent / "earnings.html").read_bytes())
         elif url.path == "/themes.json":
