@@ -825,3 +825,59 @@ def test_api_candles():
     assert calls == ["AAPL"]  # cached
     bad = lambda t: (_ for _ in ()).throw(SystemExit("No price history for that ticker."))
     assert server.handle_candles("ticker=ZZZZ", bad) == (400, {"error": "No price history for that ticker."})
+
+
+def test_hard_eval_grades_percentages_and_strict_declines():
+    from eval_hard import declined_cleanly, matches_percent
+    assert matches_percent("The effective tax rate was 16.2%.", 0.1618)
+    assert matches_percent("Revenue rose 6.4 percent.", 0.0643)
+    assert not matches_percent("The effective tax rate was 21%, the statutory rate.", 0.1618)
+    assert declined_cleanly("The filing does not include fiscal 2014 figures.")
+    assert declined_cleanly("Executive pay is not disclosed here; it is incorporated by reference from the proxy statement.")
+    assert not declined_cleanly("The filing does not cover 2014, but revenue that year was $182.8 billion.")
+
+
+def test_hard_eval_truths_come_from_the_fiscal_year_before_filing():
+    from eval_hard import truths
+    year = lambda end, val, start: {"start": start, "end": end, "val": val, "form": "10-K"}
+    facts = {"us-gaap": {
+        "Revenues": {"units": {"USD": [year("2025-09-27", 400.0, "2024-09-29"), year("2026-09-26", 440.0, "2025-09-28")]}},
+        "PaymentsForRepurchaseOfCommonStock": {"units": {"USD": [year("2026-09-26", 90.0, "2025-09-28")]}},
+        "EffectiveIncomeTaxRateContinuingOperations": {"units": {"pure": [year("2026-09-26", 0.162, "2025-09-28")]}},
+        "OperatingLeaseLiability": {"units": {"USD": [{"end": "2026-09-26", "val": 12.0, "form": "10-K"}]}},
+    }}
+    t = truths(facts, filed="2026-11-01")
+    assert t["prior_revenue"] == [400.0] and t["revenue_growth"] == [pytest.approx(0.1)]
+    assert t["buybacks"] == [90.0] and t["tax_rate"] == [0.162] and t["leases"] == [12.0]
+    assert t["dividends"] == [] and t["unrecognized_tax"] == []  # not reported: the question is skipped
+
+
+def _score(correct, traps=2, failures=()):
+    return {"correct": correct, "traps": traps, "total": 20, "failures": list(failures)}
+
+
+def test_improve_keeps_real_gains_only_and_adopts_after_held_out_check():
+    from improve_prompt import improve
+    train = {"base": _score(10), "a": _score(11), "b": _score(13), "c": _score(16, traps=1), "d": _score(15)}
+    test = {"base": _score(8), "b": _score(9), "d": _score(9)}
+    proposals = iter(["a", "b", "c", "d"])
+    written = []
+    result = improve("base", score=lambda p, split: (train if split == "train" else test)[p],
+                     propose=lambda best, failures: next(proposals), iterations=4, write=written.append,
+                     log=lambda entry: None, forbidden=[])
+    # a: +1 is noise; b: +3 kept; c: more right but a trap lost; d: +2 over b kept
+    assert [e["decision"] for e in result["history"]] == ["rejected", "kept", "rejected", "kept"]
+    assert result["best"] == "d" and written == ["d"]
+
+
+def test_improve_rejects_leaks_and_keeps_baseline_if_held_out_gets_worse():
+    from improve_prompt import improve
+    train = {"base": _score(10), "fine": _score(14)}
+    test = {"base": _score(9), "fine": _score(7)}
+    proposals = iter(["Apple reported 391,035 million", "fine"])
+    written = []
+    result = improve("base", score=lambda p, split: (train if split == "train" else test)[p],
+                     propose=lambda best, failures: next(proposals), iterations=2, write=written.append,
+                     log=lambda entry: None, forbidden=["apple", "391,035"])
+    assert result["history"][0]["decision"] == "leak"
+    assert result["best"] == "fine" and result["adopted"] is False and written == []

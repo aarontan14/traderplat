@@ -1,0 +1,156 @@
+"""Self-improving loop for the filing-chat prompt: score, propose a rewrite from the failures, keep real gains.
+
+Each round, a model reads the current best prompt and the questions it got wrong, and writes a new prompt. The
+hard eval scores it on the training companies. It's kept only if it gets at least MIN_GAIN more answers right
+and declines no fewer trap questions. At the end, the winner and the starting prompt are both scored once on
+companies the loop never saw; prompts/filing_system.txt is rewritten only if the winner is no worse there.
+
+Guardrails, so it can run unattended: it changes nothing but that one text file, never commits, refuses paid
+providers, and throws out any prompt that names a training company or contains a long number (an answer
+copied from the failures).
+
+Usage: python improve_prompt.py [ROUNDS]    Log: improve-log.jsonl; summary: improve-report.md.
+"""
+import difflib
+import json
+import re
+import sys
+from pathlib import Path
+
+import eval_hard
+import filing
+
+TRAIN = ["AAPL", "KO", "NVDA"]
+TEST = ["COST", "MSFT"]  # held out: never scored during the search
+MIN_GAIN = 2  # answers vary run to run; a one-question gain is often noise
+PROMPT_FILE = Path(__file__).parent / "prompts" / "filing_system.txt"
+PROPOSER = """You improve the instructions a model follows when answering questions about one company's 10-K,
+which it receives in full. Below are the current instructions and the questions they got wrong, with the expected
+answers (from the company's structured SEC data) and the model's actual answers.
+
+Diagnose the general patterns behind the failures, then write improved instructions. Rules:
+- They must work for any company's 10-K: never name a company, and never include figures from these examples.
+- Keep these behaviours: use only the filing; say plainly when the filing doesn't cover something (for example
+  years it doesn't present, or matters it leaves to the proxy statement), with no figure from memory; quote
+  figures exactly with units and periods; not investment advice.
+- At most 1,200 characters.
+
+Current instructions:
+{prompt}
+
+Failures:
+{failures}"""
+
+
+def leaks(prompt: str, forbidden: list[str]) -> bool:
+    """Names a training company, or carries a number long enough to be a copied answer (3+ digits in a row)."""
+    named = any(re.search(rf"\b{re.escape(f)}\b", prompt, re.I) for f in forbidden)  # "KO" but not "token"
+    return named or bool(re.search(r"\d,?\d{2}", prompt))
+
+
+def improve(baseline: str, score, propose, iterations: int, write, log, forbidden: list[str],
+            min_gain: int = MIN_GAIN) -> dict:
+    """score(prompt, "train" or "test") -> {"correct", "traps", "failures"}; propose(prompt, failures) -> prompt."""
+    best, best_score = baseline, score(baseline, "train")
+    log({"round": 0, "decision": "baseline", "correct": best_score["correct"], "traps": best_score["traps"],
+         "prompt": baseline})
+    history = []
+    for i in range(1, iterations + 1):
+        candidate = propose(best, best_score["failures"]).strip()
+        entry = {"round": i, "prompt": candidate}
+        if leaks(candidate, forbidden):
+            entry["decision"] = "leak"
+        else:
+            s = score(candidate, "train")
+            entry |= {"correct": s["correct"], "traps": s["traps"]}
+            better = s["correct"] >= best_score["correct"] + min_gain and s["traps"] >= best_score["traps"]
+            entry["decision"] = "kept" if better else "rejected"
+            if better:
+                best, best_score = candidate, s
+        history.append(entry)
+        log(entry)
+    result = {"baseline": baseline, "best": best, "train": best_score, "history": history, "adopted": False}
+    if best != baseline:
+        base_test, best_test = score(baseline, "test"), score(best, "test")
+        result |= {"test_baseline": base_test, "test_best": best_test}
+        if best_test["correct"] >= base_test["correct"] and best_test["traps"] >= base_test["traps"]:
+            write(best)
+            result["adopted"] = True
+        log({"round": "held-out", "baseline": base_test["correct"], "best": best_test["correct"],
+             "adopted": result["adopted"]})
+    return result
+
+
+_loaded: dict[str, tuple] = {}
+
+
+def _cached(ticker: str) -> tuple[dict, dict]:
+    if ticker not in _loaded:
+        _loaded[ticker] = eval_hard.load(ticker)
+    return _loaded[ticker]
+
+
+_runs = 0
+
+
+def score(prompt: str, split: str) -> dict:
+    global _runs
+    _runs += 1
+    filing.SYSTEM = prompt  # read at call time by both providers
+    Path("improve-runs").mkdir(exist_ok=True)
+    rows = eval_hard.run(TRAIN if split == "train" else TEST, out=f"improve-runs/{_runs:02d}-{split}.json",
+                         loader=_cached)["rows"]
+    done = [r for r in rows if "error" not in r]
+    text = {q: question for q, question, _ in eval_hard.QUESTIONS}
+    return {
+        "correct": sum(r["correct"] for r in done),
+        "traps": sum(r["correct"] for r in done if r["kind"] == "decline"),
+        "total": len(done), "errors": len(rows) - len(done),
+        "failures": [{"question": text[r["question"]], "expected": r["truth"] if r["kind"] != "decline"
+                      else "decline: the filing doesn't contain this", "answer": r["answer"][:500]}
+                     for r in done if not r["correct"]],
+    }
+
+
+def propose(prompt: str, failures: list[dict]) -> str:
+    from google import genai
+    client = genai.Client(http_options={"timeout": 120_000})
+    response = client.models.generate_content(
+        model=filing.GEMINI_MODEL,
+        contents=PROPOSER.format(prompt=prompt, failures=json.dumps(failures, indent=1)),
+        config={"response_mime_type": "application/json", "response_json_schema": {
+            "type": "object", "required": ["diagnosis", "prompt"],
+            "properties": {"diagnosis": {"type": "string"}, "prompt": {"type": "string"}}}},
+    )
+    out = json.loads(response.text)
+    print(f"  proposer: {out['diagnosis'][:300]}", flush=True)
+    return out["prompt"]
+
+
+def report(result: dict) -> str:
+    rows = "\n".join(f"| {e['round']} | {e.get('correct', '—')} | {e.get('traps', '—')} | {e['decision']} |"
+                     for e in result["history"])
+    diff = "\n".join(difflib.unified_diff(result["baseline"].split(". "), result["best"].split(". "),
+                                          "starting prompt", "best prompt", lineterm=""))
+    held = (f"Held-out companies ({', '.join(TEST)}): starting prompt {result['test_baseline']['correct']} right, "
+            f"best prompt {result['test_best']['correct']} right. "
+            f"{'Adopted: prompts/filing_system.txt rewritten.' if result['adopted'] else 'Not adopted.'}"
+            if "test_best" in result else "No prompt beat the starting one, so nothing changed.")
+    return (f"# Prompt improvement run\n\nTraining companies: {', '.join(TRAIN)}. Starting score: "
+            f"see round 0 in improve-log.jsonl. Best training score: {result['train']['correct']} right, "
+            f"{result['train']['traps']} traps declined.\n\n| Round | Right | Traps declined | Decision |\n"
+            f"|---|---|---|---|\n{rows}\n\n{held}\n\n```diff\n{diff}\n```\n")
+
+
+if __name__ == "__main__":
+    sys.stdout.reconfigure(encoding="utf-8")
+    if filing.provider() != "gemini":
+        sys.exit("Runs only on Gemini's free tier, so an unattended run can't spend money. Set LLM_PROVIDER=gemini.")
+    names = TRAIN + [eval_hard.load(t)[0]["name"].split()[0] for t in TRAIN]  # e.g. "Apple", "COCA"
+    log_file = open("improve-log.jsonl", "a", encoding="utf-8")
+    log = lambda e: (log_file.write(json.dumps(e) + "\n"), log_file.flush())
+    result = improve(PROMPT_FILE.read_text(encoding="utf-8").strip(), score, propose,
+                     iterations=int(sys.argv[1]) if len(sys.argv) > 1 else 4,
+                     write=lambda p: PROMPT_FILE.write_text(p + "\n", encoding="utf-8"), log=log, forbidden=names)
+    Path("improve-report.md").write_text(report(result), encoding="utf-8")
+    print(report(result))
