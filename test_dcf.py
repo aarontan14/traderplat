@@ -799,3 +799,29 @@ def test_api_prices_returns_prices_for_up_to_50_tickers():
     status, body = server.handle_prices("tickers=AAA,bbb,BAD", quote)
     assert status == 200 and body == {"AAA": 10.0, "BBB": 20.0, "BAD": None}
     assert server.handle_prices("tickers=" + ",".join(f"T{i}" for i in range(51)), quote)[0] == 400
+
+
+def test_parse_daily_keeps_complete_candles_only():
+    from price import parse_daily
+    body = {"chart": {"result": [{"timestamp": [1765843200, 1765929600, 1766016000],
+                                  "indicators": {"quote": [{"open": [10.0, None, 11.0], "high": [12.0, None, 12.5],
+                                                            "low": [9.5, None, 10.5], "close": [11.0, None, 12.0],
+                                                            "volume": [1000, None, 1500]}]}}]}}
+    assert parse_daily(body) == [
+        {"time": "2025-12-16", "open": 10.0, "high": 12.0, "low": 9.5, "close": 11.0, "volume": 1000},
+        {"time": "2025-12-18", "open": 11.0, "high": 12.5, "low": 10.5, "close": 12.0, "volume": 1500},
+    ]
+
+
+def test_api_candles():
+    import server
+    server._candles.clear()
+    calls = []
+    daily = lambda t: calls.append(t) or [{"time": "2025-12-16", "open": 1, "high": 2, "low": 1, "close": 2, "volume": 5}]
+    assert server.handle_candles("", daily)[0] == 400
+    status, body = server.handle_candles("ticker=aapl", daily)
+    assert status == 200 and body["ticker"] == "AAPL" and len(body["candles"]) == 1
+    server.handle_candles("ticker=AAPL", daily)
+    assert calls == ["AAPL"]  # cached
+    bad = lambda t: (_ for _ in ()).throw(SystemExit("No price history for that ticker."))
+    assert server.handle_candles("ticker=ZZZZ", bad) == (400, {"error": "No price history for that ticker."})

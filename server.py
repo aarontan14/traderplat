@@ -14,7 +14,7 @@ import requests
 from google.genai import errors as gemini_errors
 
 from edgar import fetch_facts
-from price import fetch_price, fetch_weekly_closes
+from price import fetch_daily, fetch_price, fetch_weekly_closes
 from filing import ask, brief, latest_10k
 from main import analyse, market_inputs
 from earnings import fetch_calendar, from_calendar, next_report, report_dates, with_results
@@ -29,6 +29,7 @@ _calendar: list = []  # [fetched at, {symbol: entry}, note]: one Finnhub pass fo
 _calendar_lock = threading.Lock()  # the page loads companies in parallel; only one request may fetch the calendar
 _submissions: dict[str, tuple[float, tuple]] = {}  # ticker -> (fetched at, filings); an hour, to catch new releases
 _quotes: dict[str, tuple[float, float, str]] = {}  # ticker -> (fetched at, price, as-of); slider moves reuse it
+_candles: dict[str, tuple[float, list]] = {}  # ticker -> (fetched at, daily candles); 15 minutes
 _screen: list = []  # [fetched at, result]: the whole-market screen, rebuilt every 12 hours
 _screen_lock = threading.Lock()
 _markets: dict[str, tuple[float, dict | None]] = {}  # ticker -> (fetched at, CAPM inputs or None if unavailable)
@@ -217,6 +218,20 @@ def handle_prices(query: str, quote=fetch_price) -> tuple[int, dict]:
         return 200, dict(zip(tickers, pool.map(one, tickers)))
 
 
+def handle_candles(query: str, daily=fetch_daily) -> tuple[int, dict]:
+    ticker = parse_qs(query).get("ticker", [""])[0].strip().upper()
+    if not ticker:
+        return 400, {"error": "Enter a ticker."}
+    try:
+        if time.monotonic() - _candles.get(ticker, (-1e9,))[0] > 900:
+            _candles[ticker] = (time.monotonic(), daily(ticker))
+    except SystemExit as e:
+        return 400, {"error": str(e)}
+    except (requests.RequestException, KeyError, TypeError, ValueError):
+        return 502, {"error": "Couldn't reach the price feed."}
+    return 200, {"ticker": ticker, "candles": _candles[ticker][1]}
+
+
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         url = urlparse(self.path)
@@ -232,6 +247,11 @@ class Handler(BaseHTTPRequestHandler):
         elif url.path == "/api/earnings":
             status, body = handle_earnings(url.query)
             self._send(status, "application/json", json.dumps(body).encode())
+        elif url.path == "/api/candles":
+            status, body = handle_candles(url.query)
+            self._send(status, "application/json", json.dumps(body).encode())
+        elif url.path == "/static/lightweight-charts.js":
+            self._send(200, "text/javascript", (PAGE.parent / "static" / "lightweight-charts.js").read_bytes())
         elif url.path == "/api/screen":
             status, body = handle_screen()
             self._send(status, "application/json", json.dumps(body).encode())

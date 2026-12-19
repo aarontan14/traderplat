@@ -36,6 +36,23 @@ def fetch_weekly_closes(ticker: str) -> dict[str, float]:
             for t, c in zip(result["timestamp"], closes) if c is not None}
 
 
+def fetch_daily(ticker: str) -> list[dict]:
+    """Five years of daily candles. Yahoo adjusts these for splits but not dividends, as charts usually show."""
+    url = URL.replace("range=1d", "range=5y").format(ticker.upper().replace(".", "-"))
+    return parse_daily(requests.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=10).json())
+
+
+def parse_daily(body: dict) -> list[dict]:
+    """Days with a missing field (halts, half-built current bars) are dropped rather than drawn as zero."""
+    result = (body.get("chart") or {}).get("result")
+    if not result or "timestamp" not in result[0]:
+        raise SystemExit("No price history for that ticker.")
+    q = result[0]["indicators"]["quote"][0]
+    keys = ("open", "high", "low", "close", "volume")
+    return [{"time": datetime.fromtimestamp(t, timezone.utc).strftime("%Y-%m-%d"), **dict(zip(keys, row))}
+            for t, *row in zip(result[0]["timestamp"], *(q[k] for k in keys)) if None not in row]
+
+
 TREASURY = ("https://home.treasury.gov/resource-center/data-chart-center/interest-rates/daily-treasury-rates.csv/"
             "{0}/all?type=daily_treasury_yield_curve&field_tdr_date_value={0}&page&_format=csv")
 
