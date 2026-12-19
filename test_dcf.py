@@ -881,3 +881,60 @@ def test_improve_rejects_leaks_and_keeps_baseline_if_held_out_gets_worse():
                      log=lambda entry: None, forbidden=["apple", "391,035"])
     assert result["history"][0]["decision"] == "leak"
     assert result["best"] == "fine" and result["adopted"] is False and written == []
+
+
+# --- Watchlists ---
+
+def test_clean_watchlists_tidies_tickers_and_names():
+    from watchlist import clean
+    got = clean({"  Tech  ": ["aapl", " msft ", "AAPL", "brk.b"], "Empty": []})
+    assert got == {"Tech": ["AAPL", "MSFT", "BRK.B"], "Empty": []}
+
+
+@pytest.mark.parametrize("bad, why", [
+    ([], "object"),
+    ({"": ["AAPL"]}, "name"),
+    ({"x" * 41: []}, "name"),
+    ({"Tech": "AAPL"}, "list of tickers"),
+    ({"Tech": ["AAPL; rm"]}, "AAPL; rm"),
+    ({"Tech": [5]}, "5"),
+    ({f"L{i}": [] for i in range(21)}, "20 lists"),
+    ({"Tech": [f"T{i}" for i in range(51)]}, "50 tickers"),
+    ({" A ": [], "A": []}, "twice"),
+])
+def test_clean_watchlists_rejects_bad_input_with_a_readable_reason(bad, why):
+    from watchlist import clean
+    with pytest.raises(ValueError, match=why):
+        clean(bad)
+
+
+def test_watchlists_round_trip_through_the_file(tmp_path):
+    from watchlist import load, save
+    path = tmp_path / "watchlists.json"
+    assert load(path) == {}  # no file yet: no lists
+    assert save({"Mine": ["nvda"]}, path) == {"Mine": ["NVDA"]}
+    assert load(path) == {"Mine": ["NVDA"]}
+    assert not list(tmp_path.glob("*.tmp"))  # written via a temporary file, then swapped in
+
+
+def test_unreadable_watchlist_file_is_an_error_not_an_empty_list(tmp_path):
+    # Treating a broken file as "no lists" would let the next save wipe the user's lists.
+    from watchlist import load
+    path = tmp_path / "watchlists.json"
+    path.write_text("{not json")
+    with pytest.raises(ValueError, match="watchlists.json"):
+        load(path)
+
+
+def test_handle_watchlists_saves_json_and_refuses_other_content_types(tmp_path):
+    from server import handle_save_watchlists, handle_watchlists
+    path = tmp_path / "watchlists.json"
+    # A web page can POST text/plain to localhost without asking; requiring JSON makes the browser ask first.
+    assert handle_save_watchlists(b'{"A": ["KO"]}', "text/plain", path)[0] == 415
+    assert handle_save_watchlists(b"not json", "application/json", path)[0] == 400
+    assert handle_save_watchlists(b'{"A": ["K O"]}', "application/json", path)[0] == 400
+    assert handle_save_watchlists(b'{"A": ["ko"]}', "application/json; charset=utf-8", path) == (200, {"A": ["KO"]})
+    assert handle_watchlists(path) == (200, {"A": ["KO"]})
+    path.write_text("{broken")
+    status, body = handle_watchlists(path)
+    assert status == 500 and "watchlists.json" in body["error"]

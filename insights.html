@@ -45,6 +45,27 @@
   .muted { color: var(--ink-2); font-size: 12px; }
   .tip { position: fixed; pointer-events: none; background: var(--ink); color: var(--surface); padding: 6px 8px;
          border-radius: 6px; font-size: 12px; display: none; white-space: nowrap; font-variant-numeric: tabular-nums; }
+  .themes .sep { width: 1px; background: var(--border); margin: 0 4px; }
+  .themes button.new { border-style: dashed; }
+  .tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 12px; }
+  .tools[hidden] { display: none; }
+  .tools input { font: inherit; text-transform: uppercase; width: 130px; padding: 6px 10px; color: var(--ink);
+                 background: var(--surface); border: 1px solid var(--border); border-radius: 6px; }
+  .tools input::placeholder { text-transform: none; }
+  .tools button { font: inherit; color: var(--ink); background: var(--surface); border: 1px solid var(--border);
+                  border-radius: 6px; padding: 6px 12px; cursor: pointer; }
+  .tools button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .tools .spacer { flex: 1; }
+  .tools .err { color: var(--bad); font-size: 12px; }
+  .slot { position: relative; }
+  .slot > .card { height: 100%; }
+  .remove { position: absolute; top: 6px; right: 6px; width: 24px; height: 24px; padding: 0; line-height: 1;
+            font: 16px/1 system-ui, sans-serif; color: var(--ink-2); background: var(--surface);
+            border: 1px solid var(--border); border-radius: 50%; cursor: pointer; opacity: 0; }
+  .slot:hover .remove, .remove:focus-visible { opacity: 1; }
+  @media (hover: none) { .remove { opacity: 1; } }
+  .slot.editing .top:first-child { padding-right: 28px; }
+  .empty { grid-column: 1 / -1; color: var(--ink-2); padding: 24px 0; }
   @media (max-width: 900px) { .grid { grid-template-columns: repeat(2, 1fr); } }
   @media (max-width: 560px) { .grid { grid-template-columns: 1fr; } }
 </style>
@@ -52,15 +73,26 @@
 <body>
 <main>
   <h1>Insights</h1>
-  <p class="sub">Stocks grouped by theme. Financials from SEC filings, prices from Yahoo Finance. Not investment advice.</p>
+  <p class="sub">Your watchlists and stocks grouped by theme. Financials from SEC filings, prices from Yahoo Finance. Not investment advice.</p>
   <nav><a class="on" href="/insights">Insights</a><a href="/screener">Screener</a><a href="/earnings">Earnings</a><a href="/stock">Analysis</a><a href="/">Valuation (DCF)</a></nav>
   <div class="themes" id="themes" role="group" aria-label="Theme"></div>
+  <form class="tools" id="tools" hidden>
+    <input id="add" placeholder="Add ticker" aria-label="Ticker to add" autocomplete="off" maxlength="10">
+    <button class="primary" type="submit">Add</button>
+    <span class="err" id="err" role="alert"></span>
+    <span class="spacer"></span>
+    <button type="button" id="rename">Rename list</button>
+    <button type="button" id="delete">Delete list</button>
+  </form>
   <div class="grid" id="grid"></div>
 </main>
 <div class="tip" id="tip"></div>
 <script>
-// shortcut: themes are a fixed list in themes.json; add a saved, editable watchlist when one list stops being enough.
-let THEMES = {};
+// Two kinds of group: the user's watchlists (saved by the server in watchlists.json, editable here) and the
+// fixed themes in themes.json. They're kept apart, so a list may share a theme's name.
+let THEMES = {}, LISTS = {};
+let canSave = true;  // false when watchlists.json couldn't be read: a save would overwrite it
+let current = null;  // {kind: "list" | "theme", name}
 const cache = {};  // ticker -> promise of /api/stock data, so switching back to a theme is instant
 let shown = 0;     // guards against a slow theme's cards landing after the user picked another
 
@@ -113,30 +145,128 @@ function hover(svg, {dates, v}) {
   svg.addEventListener("mouseleave", () => { dot.style.display = "none"; tip.style.display = "none"; });
 }
 
-function show(theme) {
-  const mine = ++shown, grid = document.getElementById("grid");
-  document.querySelectorAll("#themes button").forEach(b => b.setAttribute("aria-pressed", b.textContent === theme));
-  history.replaceState(null, "", "/insights?theme=" + encodeURIComponent(theme));
+function show(kind, name) {
+  current = {kind, name};
+  const mine = ++shown, grid = document.getElementById("grid"), own = kind === "list";
+  const tickers = own ? LISTS[name] : THEMES[name];
+  chips();
+  history.replaceState(null, "", `/insights?${kind}=${encodeURIComponent(name)}`);
+  document.getElementById("tools").hidden = !own;
+  document.getElementById("err").textContent = "";
   grid.innerHTML = "";
-  for (const t of THEMES[theme]) {
-    const slot = document.createElement("div");  // placeholder keeps the theme's order as cards arrive
-    slot.className = "card"; slot.innerHTML = `<span class="ticker">${t}</span><p class="muted">Loading…</p>`;
+  if (!tickers.length) {
+    grid.innerHTML = `<p class="empty">This list is empty. Add a ticker above, such as AAPL.</p>`;
+    return;
+  }
+  for (const t of tickers) {
+    const slot = document.createElement("div");  // keeps the list's order as cards arrive
+    slot.className = "slot" + (own ? " editing" : "");
+    slot.innerHTML = `<div class="card"><span class="ticker">${esc(t)}</span><p class="muted">Loading…</p></div>`;
+    if (own) {
+      const x = document.createElement("button");
+      x.type = "button"; x.className = "remove"; x.textContent = "×";
+      x.title = x.ariaLabel = `Remove ${t} from ${name}`;
+      x.onclick = () => edit({...LISTS, [name]: LISTS[name].filter(u => u !== t)});
+      slot.append(x);
+    }
     grid.append(slot);
-    load(t).then(d => { if (mine === shown) slot.replaceWith(card(t, d)); },
+    load(t).then(d => { if (mine === shown) slot.firstChild.replaceWith(card(t, d)); },
                  e => { if (mine === shown) slot.querySelector("p").textContent = e.message; });
   }
 }
 
-fetch("/themes.json").then(r => r.json()).then(t => {
-  THEMES = t;
+function chips() {
+  // Own lists first, then "+ New list", then the fixed themes.
   const bar = document.getElementById("themes");
-  for (const name of Object.keys(THEMES)) {
+  bar.innerHTML = "";
+  const chip = (label, kind, name, cls = "") => {
     const b = document.createElement("button");
-    b.type = "button"; b.textContent = name; b.onclick = () => show(name);
+    b.type = "button"; b.textContent = label; b.className = cls;
+    if (kind) {
+      b.setAttribute("aria-pressed", current?.kind === kind && current.name === name);
+      b.onclick = () => show(kind, name);
+    }
     bar.append(b);
+    return b;
+  };
+  for (const name of Object.keys(LISTS)) chip(name, "list", name);
+  if (canSave) chip("+ New list", null, null, "new").onclick = async () => {
+    const name = prompt("Name for the new list:")?.trim();
+    if (!name) return;
+    if (LISTS[name]) return show("list", name);
+    if (await edit({...LISTS, [name]: []})) show("list", name);
+  };
+  const sep = document.createElement("span");
+  sep.className = "sep"; sep.setAttribute("aria-hidden", "true");
+  bar.append(sep);
+  for (const name of Object.keys(THEMES)) chip(name, "theme", name);
+}
+
+async function edit(lists) {
+  // Every change sends all the lists; the server checks them and answers with what it saved.
+  const err = document.getElementById("err");
+  err.textContent = "";
+  try {
+    const r = await fetch("/api/watchlists", {method: "POST", headers: {"Content-Type": "application/json"},
+                                              body: JSON.stringify(lists)});
+    const d = await r.json();
+    if (!r.ok) throw new Error(d.error);
+    LISTS = d;
+  } catch (e) {
+    if (document.getElementById("tools").hidden) alert("Not saved: " + e.message);
+    else err.textContent = "Not saved: " + e.message;
+    return false;
   }
-  const asked = new URLSearchParams(location.search).get("theme");
-  show(THEMES[asked] ? asked : Object.keys(THEMES)[0]);
+  if (current?.kind === "list" && LISTS[current.name]) show("list", current.name);
+  else chips();
+  return true;
+}
+
+document.getElementById("tools").onsubmit = async e => {
+  e.preventDefault();
+  const input = document.getElementById("add"), t = input.value.trim().toUpperCase(), name = current.name;
+  if (!t) return;
+  if (LISTS[name].includes(t)) { document.getElementById("err").textContent = `${t} is already in ${name}.`; return; }
+  if (await edit({...LISTS, [name]: [...LISTS[name], t]})) input.value = "";
+  input.focus();
+};
+
+document.getElementById("rename").onclick = async () => {
+  const old = current.name, name = prompt("New name for the list:", old)?.trim();
+  if (!name || name === old) return;
+  if (LISTS[name]) { document.getElementById("err").textContent = `There's already a list called ${name}.`; return; }
+  // Rebuild in the same order, so the renamed list keeps its place in the row.
+  const lists = Object.fromEntries(Object.entries(LISTS).map(([k, v]) => [k === old ? name : k, v]));
+  current = {kind: "list", name};
+  if (!await edit(lists)) current = {kind: "list", name: old};
+};
+
+document.getElementById("delete").onclick = async () => {
+  const name = current.name;
+  if (!confirm(`Delete the list "${name}"? This can't be undone.`)) return;
+  const {[name]: _, ...rest} = LISTS;
+  if (await edit(rest)) {
+    const first = Object.keys(LISTS)[0];
+    first ? show("list", first) : show("theme", Object.keys(THEMES)[0]);
+  }
+};
+
+Promise.all([
+  fetch("/themes.json").then(r => r.json()),
+  // If the lists can't be read, the themes still show, with the reason where the cards would be.
+  fetch("/api/watchlists").then(r => r.json()).catch(e => ({error: e.message})),
+]).then(([themes, lists]) => {
+  THEMES = themes;
+  const broken = lists.error;
+  LISTS = broken ? {} : lists;
+  canSave = !broken;
+  const q = new URLSearchParams(location.search), list = q.get("list"), theme = q.get("theme");
+  if (LISTS[list]) show("list", list);
+  else if (THEMES[theme]) show("theme", theme);
+  else if (Object.keys(LISTS).length) show("list", Object.keys(LISTS)[0]);
+  else show("theme", Object.keys(THEMES)[0]);
+  if (broken) document.getElementById("grid").insertAdjacentHTML("afterbegin",
+    `<p class="empty">Your watchlists couldn't be loaded: ${esc(broken)}</p>`);
 });
 </script>
 </body>

@@ -21,6 +21,7 @@ from earnings import fetch_calendar, from_calendar, next_report, report_dates, w
 from edgar import fetch_submissions
 from stock import analyse_stock, series
 from screener import fetch_screen
+import watchlist
 from concurrent.futures import ThreadPoolExecutor
 
 PAGE = Path(__file__).with_name("index.html")
@@ -232,7 +233,43 @@ def handle_candles(query: str, daily=fetch_daily) -> tuple[int, dict]:
     return 200, {"ticker": ticker, "candles": _candles[ticker][1]}
 
 
+def handle_watchlists(path=watchlist.PATH) -> tuple[int, dict]:
+    try:
+        return 200, watchlist.load(path)
+    except ValueError as e:
+        return 500, {"error": str(e)}
+
+
+def handle_save_watchlists(body: bytes, content_type: str, path=watchlist.PATH) -> tuple[int, dict]:
+    """Replace all watchlists with the posted JSON. Only application/json is taken: any web page can send a
+    plain-text POST to localhost without asking, but for JSON the browser must ask first, and this server never
+    agrees, so other sites can't overwrite the lists."""
+    if content_type.split(";")[0].strip().lower() != "application/json":
+        return 415, {"error": "Send the watchlists as application/json."}
+    try:
+        data = json.loads(body)
+    except (ValueError, UnicodeDecodeError):
+        return 400, {"error": "That isn't valid JSON."}
+    try:
+        return 200, watchlist.save(data, path)
+    except ValueError as e:
+        return 400, {"error": str(e)}
+
+
 class Handler(BaseHTTPRequestHandler):
+    def do_POST(self):
+        url = urlparse(self.path)
+        if url.path != "/api/watchlists":
+            return self._send(404, "text/plain", b"Not found")
+        try:
+            length = int(self.headers.get("Content-Length", 0))
+        except ValueError:
+            length = -1
+        if not 0 <= length <= 64_000:  # 20 lists of 50 tickers is well under this
+            return self._send(413, "application/json", json.dumps({"error": "Too large."}).encode())
+        status, body = handle_save_watchlists(self.rfile.read(length), self.headers.get("Content-Type", ""))
+        self._send(status, "application/json", json.dumps(body).encode())
+
     def do_GET(self):
         url = urlparse(self.path)
         if url.path == "/api/dcf":
@@ -254,6 +291,9 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, "text/javascript", (PAGE.parent / "static" / "lightweight-charts.js").read_bytes())
         elif url.path == "/api/screen":
             status, body = handle_screen()
+            self._send(status, "application/json", json.dumps(body).encode())
+        elif url.path == "/api/watchlists":
+            status, body = handle_watchlists()
             self._send(status, "application/json", json.dumps(body).encode())
         elif url.path == "/api/prices":
             status, body = handle_prices(url.query)
