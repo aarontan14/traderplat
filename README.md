@@ -5,7 +5,7 @@ A small stock research app that runs on your own machine. It reads US companies'
 - **Insights** (`/insights`): your own watchlists, then stocks grouped by fixed themes. Each card shows the price, a one-year chart, P/E, free cash flow yield and revenue growth. Watchlists are created, renamed and deleted on the page, and tickers added or removed there. They're kept in `watchlists.json` (not in Git).
 - **Screener** (`/screener`): every US company that files a 10-K, filtered on revenue, growth, margins and net cash. The top 50 results also get market cap, P/E and FCF yield.
 - **Earnings** (`/earnings`): a week-by-week calendar of when companies report, what they reported, and when they report next.
-- **Analysis** (`/stock`): ratios, a daily candlestick chart with volume and 50- and 200-day averages, 14 charts with quarterly, trailing-twelve-month and annual views, and an AI-written company overview with a bull and bear case. Every claim in the overview links to a quote from the 10-K.
+- **Analysis** (`/stock`): ratios, a daily candlestick chart with volume and 50- and 200-day averages, 14 charts with quarterly, trailing-twelve-month and annual views, and an AI-written company overview with a bull and bear case. Every claim in the overview links to a quote from the 10-K. A watchlist menu beside the company name adds the stock to any of your lists, or to a new one.
 - **Valuation** (`/`): a discounted cash flow model with bear, base and bull scenarios. The discount rate is estimated automatically. You can also ask questions of the latest 10-K and get answers with quotes.
 
 Most of the data is free: SEC EDGAR for financials and filings, Yahoo Finance for prices, and the US Treasury for the risk-free rate. API keys are optional. One adds the AI features, another adds analyst forecasts to the earnings calendar.
@@ -94,7 +94,7 @@ The server is Python's built-in `http.server` with one handler per page, and eac
 
 ### Watchlists in a file, saved whole
 
-Watchlists live in `watchlists.json` beside the app, not in the browser. They survive clearing the browser, work from any browser on the machine, and can be backed up or edited by hand. Each change sends every list and the server saves them all at once, through a temporary file, so a crash can't leave half a file. That's simpler than separate add/remove/rename routes and fine at 20 lists of 50 tickers. The server only takes JSON: any web page you visit could send a plain-text POST to localhost, but for JSON the browser has to ask first, and this server never agrees. A file that can't be read is reported, not treated as empty, so the next save can't wipe it.
+Watchlists live in `watchlists.json` beside the app, not in the browser. They survive clearing the browser, work from any browser on the machine, and can be backed up or edited by hand. Each change sends every list and the server saves them all at once, through a temporary file, so a crash can't leave half a file. The Analysis page fetches the latest lists before each change, so an edit made in another tab isn't overwritten. That's simpler than separate add/remove/rename routes and fine at 20 lists of 50 tickers. The server only takes JSON: any web page you visit could send a plain-text POST to localhost, but for JSON the browser has to ask first, and this server never agrees. A file that can't be read is reported, not treated as empty, so the next save can't wipe it.
 
 ## Limits
 

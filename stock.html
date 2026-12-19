@@ -80,6 +80,22 @@
   .legend { font-size: 12px; color: var(--ink-2); font-variant-numeric: tabular-nums; min-height: 18px; margin: 6px 0; }
   .legend b { color: var(--ink); font-weight: 600; } .legend i { display: inline-block; width: 10px; height: 2px; vertical-align: middle; margin: 0 4px 0 10px; }
   #candles { height: 380px; }
+  .title { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+  .watch { position: relative; font-size: 13px; }
+  .watch summary { list-style: none; cursor: pointer; color: var(--ink); background: var(--surface);
+                   border: 1px solid var(--border); border-radius: 6px; padding: 4px 10px; font-weight: 500; }
+  .watch summary::-webkit-details-marker { display: none; }
+  .watch summary.on { border-color: var(--accent); color: var(--accent); }
+  .watch .menu { position: absolute; z-index: 5; top: calc(100% + 4px); left: 0; min-width: 220px;
+                 background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 6px;
+                 box-shadow: 0 6px 20px rgba(0,0,0,.12); }
+  .watch label { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-radius: 6px; cursor: pointer; }
+  .watch input { width: auto; margin: 0; padding: 0; }
+  .watch label:hover { background: color-mix(in srgb, var(--accent) 8%, transparent); }
+  .watch .menu button { width: 100%; text-align: left; background: none; color: var(--accent); font-weight: 500; padding: 6px 8px; }
+  .watch .menu .error, .watch .menu .meta { padding: 4px 8px; margin: 0; font-size: 12px; }
+  .watch .menu a { display: block; padding: 6px 8px; font-size: 12px; }
+  @media (max-width: 560px) { .watch .menu { left: auto; right: 0; } }
   @media (max-width: 900px) { .cases { grid-template-columns: 1fr; } .grid { grid-template-columns: repeat(2, 1fr); } .strip { grid-template-columns: repeat(2, 1fr); } }
 </style>
 </head>
@@ -91,7 +107,9 @@
   <form id="form"><input type="text" name="ticker" value="AAPL" aria-label="Ticker" required><button>Analyse</button></form>
   <p class="error" id="error" hidden></p>
   <div id="results" hidden>
-    <h2 id="company" style="font-size:16px;margin:0"></h2>
+    <div class="title"><h2 id="company" style="font-size:16px;margin:0"></h2>
+      <details class="watch" id="watch"><summary id="watch-label">☆ Watchlist</summary>
+        <div class="menu" id="watch-menu"></div></details></div>
     <div class="meta" id="note"></div>
     <div class="card strip" id="strip"></div>
     <div class="card price-card">
@@ -174,11 +192,77 @@ async function load() {
     const d = await r.json();
     if (mine !== seq) return;
     if (!r.ok) { $("error").textContent = d.error; $("error").hidden = false; $("results").hidden = true; return; }
-    data = d; render(); loadBrief(ticker, mine); loadCandles(ticker, mine);
+    data = d; render(); loadBrief(ticker, mine); loadCandles(ticker, mine); watchMenu(ticker);
   } catch {
     if (mine === seq) { $("error").textContent = "Couldn't reach the local server."; $("error").hidden = false; }
   }
 }
+
+// Watchlists are the same ones the Insights page edits (watchlists.json on the server). Every save sends all the
+// lists, so each change first fetches the latest copy: an edit made in another tab isn't overwritten.
+let lists = null, listsError = "", watched = "";  // watched: the ticker on screen
+
+async function fetchLists() {
+  const r = await fetch("/api/watchlists"), d = await r.json();
+  if (!r.ok) throw new Error(d.error);
+  return d;
+}
+
+async function watchMenu(ticker) {
+  watched = ticker;
+  try { lists = await fetchLists(); listsError = ""; } catch (e) { lists = null; listsError = e.message; }
+  drawWatch();
+}
+
+function drawWatch(message = "") {
+  const t = watched, menu = $("watch-menu"), label = $("watch-label");
+  const holding = lists ? Object.keys(lists).filter(n => lists[n].includes(t)) : [];
+  label.textContent = holding.length ? `★ In ${holding.length === 1 ? holding[0] : holding.length + " lists"}` : "☆ Add to watchlist";
+  label.classList.toggle("on", holding.length > 0);
+  menu.innerHTML = "";
+  if (!lists) {
+    menu.innerHTML = `<p class="error">Watchlists couldn't be loaded: ${esc(listsError)}</p>`;
+    return;
+  }
+  for (const name of Object.keys(lists)) {
+    const row = document.createElement("label"), box = document.createElement("input");
+    box.type = "checkbox"; box.checked = lists[name].includes(t);
+    box.onchange = () => change(name, box.checked);
+    row.append(box, name);
+    menu.append(row);
+  }
+  if (!Object.keys(lists).length) menu.insertAdjacentHTML("beforeend", `<p class="meta">No watchlists yet.</p>`);
+  const add = document.createElement("button");
+  add.type = "button"; add.textContent = "+ New list…";
+  add.onclick = async () => {
+    const name = prompt(`Name for a new list with ${t}:`)?.trim();
+    if (name) await change(name, true);
+  };
+  menu.append(add);
+  if (holding.length) menu.insertAdjacentHTML("beforeend",
+    `<a href="/insights?list=${encodeURIComponent(holding[0])}">Open ${esc(holding[0])} in Insights</a>`);
+  if (message) menu.insertAdjacentHTML("beforeend", `<p class="error" role="alert">${esc(message)}</p>`);
+}
+
+async function change(name, on) {
+  // Add to or remove from one list (a new name creates the list), saved against the server's latest copy.
+  const t = watched;
+  try {
+    const latest = await fetchLists(), now = latest[name] ?? [];
+    latest[name] = on ? (now.includes(t) ? now : [...now, t]) : now.filter(u => u !== t);
+    const r = await fetch("/api/watchlists", {method: "POST", headers: {"Content-Type": "application/json"},
+                                              body: JSON.stringify(latest)});
+    const d = await r.json();
+    if (!r.ok) throw new Error(d.error);
+    lists = d;
+    drawWatch();
+  } catch (e) {
+    try { lists = await fetchLists(); } catch {}
+    drawWatch("Not saved: " + e.message);
+  }
+}
+
+document.addEventListener("click", e => { if (!$("watch").contains(e.target)) $("watch").open = false; });
 
 function render() {
   const s = data.summary;
