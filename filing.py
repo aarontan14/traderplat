@@ -1,5 +1,6 @@
 """Ask questions about a company's latest 10-K; the AI (Claude or Gemini) answers with quotes from the filing."""
 import json
+from pathlib import Path
 import os
 import re
 from html.parser import HTMLParser
@@ -13,11 +14,8 @@ MODEL = "claude-opus-5-5"
 # Flash-Lite: free-tier, answers a whole 10-K in ~15 s. gemini-3.8-flash writes a little better but is often
 # overloaded on the free tier (timed out on a one-word prompt in testing); set GEMINI_MODEL to use it.
 GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-3.5-flash-lite")
-SYSTEM = (
-    "You answer questions about the SEC filing provided. Use only the filing: if it doesn't say, "
-    "reply that the filing doesn't cover it. Quote figures exactly as filed, with units and periods. "
-    "Be brief: a few sentences or a short list. Not investment advice."
-)
+# The filing-chat instructions live in a text file so improve_prompt.py can rewrite them without touching code.
+SYSTEM = (Path(__file__).parent / "prompts" / "filing_system.txt").read_text(encoding="utf-8").strip()
 BLOCK_TAGS = {"p", "div", "br", "tr", "li", "h1", "h2", "h3", "h4", "h5", "h6", "table"}
 
 
