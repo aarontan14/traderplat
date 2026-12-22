@@ -1007,6 +1007,12 @@ def test_hard_eval_grades_percentages_and_strict_declines():
     assert declined_cleanly("The filing does not include fiscal 2014 figures.")
     assert declined_cleanly("Executive pay is not disclosed here; it is incorporated by reference from the proxy statement.")
     assert not declined_cleanly("The filing does not cover 2014, but revenue that year was $182.8 billion.")
+    q = "What was the company's total revenue in fiscal year 2014?"
+    assert declined_cleanly("The filing doesn't cover total revenue for fiscal year 2014, though it lists total revenue for "
+                            "fiscal year 2024 as $60,922 million.", q)  # a real answer, once marked wrong
+    assert not declined_cleanly("The filing does not cover 2014, but revenue that year was $182.8 billion.", q)
+    assert not declined_cleanly("The filing does not cover 2014, but 2014 revenue was $182.8 billion.", q)
+    assert not declined_cleanly("The company's total net sales in fiscal year 2014 were $391,035 million.", q)
 
 
 def test_hard_eval_truths_come_from_the_fiscal_year_before_filing():
@@ -1137,6 +1143,15 @@ def test_improve_carries_on_when_a_rewrite_cant_be_fetched():
     result, _ = _improve({"base": [_score(10)] * 2, "a": [_score(14)] * 2, "b": [_score(10)]},
                          [RuntimeError("503 UNAVAILABLE"), "a", "b"])
     assert [e["decision"] for e in result["history"]] == ["no rewrite", "kept", "rejected"]
+
+
+def test_a_used_up_daily_limit_isnt_retried(monkeypatch):
+    import eval_quotes
+    monkeypatch.setattr(eval_quotes.time, "sleep", lambda s: pytest.fail("waited"))
+    def full():
+        raise RuntimeError("429 RESOURCE_EXHAUSTED: Generate content requests per day limit exceeded")
+    with pytest.raises(RuntimeError, match="per day"):
+        eval_quotes.with_retry(full)
 
 
 def test_retry_waits_out_overload_and_rate_limits_but_not_other_errors(monkeypatch):

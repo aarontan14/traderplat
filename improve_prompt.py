@@ -10,7 +10,8 @@ Guardrails, so it can run unattended: it changes nothing but that one text file,
 providers, and throws out any prompt that names a training company or contains a long number (an answer
 copied from the failures).
 
-Usage: python improve_prompt.py [ROUNDS]    Log: improve-log.jsonl; summary: improve-report.md.
+Usage: python improve_prompt.py [ROUNDS]
+       python improve_prompt.py --check FILE   only the held-out check, for a prompt a cut-short run had kept. Log: improve-log.jsonl; summary: improve-report.md.
 """
 import difflib
 import json
@@ -171,8 +172,16 @@ if __name__ == "__main__":
     names = TRAIN + [eval_hard.load(t)[0]["name"].split()[0] for t in TRAIN]  # e.g. "Apple", "COCA"
     log_file = open("improve-log.jsonl", "a", encoding="utf-8")
     log = lambda e: (log_file.write(json.dumps(e) + "\n"), log_file.flush())
+    write = lambda p: PROMPT_FILE.write_text(p + "\n", encoding="utf-8")
+    if sys.argv[1:2] == ["--check"]:
+        candidate = Path(sys.argv[2]).read_text(encoding="utf-8").strip()
+        if leaks(candidate, names):
+            sys.exit("That prompt names a training company or contains a long number.")
+        r = held_out(PROMPT_FILE.read_text(encoding="utf-8").strip(), candidate, score, write, log)
+        for name in ("test_baseline", "test_best"):
+            print(name, {k: v for k, v in r[name].items() if k != "failures"})
+        sys.exit("Adopted: prompts/filing_system.txt rewritten." if r["adopted"] else "Not adopted.")
     result = improve(PROMPT_FILE.read_text(encoding="utf-8").strip(), score, propose,
-                     iterations=int(sys.argv[1]) if len(sys.argv) > 1 else 4,
-                     write=lambda p: PROMPT_FILE.write_text(p + "\n", encoding="utf-8"), log=log, forbidden=names)
+                     iterations=int(sys.argv[1]) if len(sys.argv) > 1 else 4, write=write, log=log, forbidden=names)
     Path("improve-report.md").write_text(report(result), encoding="utf-8")
     print(report(result))

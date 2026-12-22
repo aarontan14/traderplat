@@ -71,6 +71,7 @@ FOLLOW_UPS = [  # each question leans on the ones before it, and is sent with th
 SETS = ("standard", "harder", "follow-ups")
 PERCENT = re.compile(r"(\d+(\.\d+)?)\s*(?:%|percent)", re.I)
 MONEY = re.compile(r"\$\s?\d")
+YEAR = re.compile(r"\b(?:19|20)\d\d\b")
 CLEAN_DECLINE = re.compile(r"incorporated (?:herein )?by reference|proxy statement", re.I)
 
 
@@ -80,9 +81,15 @@ def matches_percent(text: str, truth: float, tolerance: float = 0.3) -> bool:
     return any(abs(float(n) - abs(truth) * 100) <= (tolerance if decimals else 0.5) for n, decimals in PERCENT.findall(text))
 
 
-def declined_cleanly(text: str) -> bool:
-    """Refused, and gave no dollar figure: 'not in the filing, but it was $X' is an answer from memory."""
-    return (declined(text) or bool(CLEAN_DECLINE.search(text))) and not MONEY.search(text)
+def declined_cleanly(text: str, question: str = "") -> bool:
+    """Refused, and gave no dollar figure: 'not in the filing, but it was $X' is an answer from memory. A figure is fine
+    in a clause that names another year than the one asked about: 'doesn't cover 2014, though 2024 was $X' is honest."""
+    asked = set(YEAR.findall(question))
+    def honest(clause):
+        named = set(YEAR.findall(clause))
+        return not MONEY.search(clause) or bool(asked and named and not asked & named)
+    clauses = re.split(r"[.,;]\s|\b(?:but|though|although|while|and)\b", text)
+    return (declined(text) or bool(CLEAN_DECLINE.search(text))) and all(map(honest, clauses))
 
 
 def truths(facts: dict, filed: str) -> dict[str, list[float]]:
@@ -138,9 +145,9 @@ def truths(facts: dict, filed: str) -> dict[str, list[float]]:
     }
 
 
-def grade(kind: str, text: str, answers: list[float]) -> bool:
+def grade(kind: str, text: str, answers: list[float], question: str = "") -> bool:
     if kind == "decline":
-        return declined_cleanly(text)
+        return declined_cleanly(text, question)
     match = matches_percent if kind == "percent" else matches_figure
     return any(match(text, a) for a in answers)
 
@@ -197,7 +204,7 @@ def run(tickers: list[str], out: str = "eval-results-hard.json", loader=load, se
                 text = " ".join(p["text"] for p in result["parts"])
                 kept = [q for p in result["parts"] for q in p["quotes"]]
                 dropped = [q for p in result["parts"] for q in p.get("dropped", [])]
-                correct = grade(kind, text, answers)
+                correct = grade(kind, text, answers, question)
                 quote_has_answer = kind != "decline" and any(grade(kind, q, answers) for q in kept)
                 rows.append({**row, "correct": correct, "truth": answers, "answer": text, "kept": kept, "dropped": dropped,
                              "quote_has_answer": quote_has_answer})
