@@ -2,7 +2,7 @@
 
 Each round, a model reads the current best prompt and the questions it got wrong, and writes a new prompt. The
 hard eval scores it on the training companies. It's kept only if it gets at least MIN_GAIN more answers right
-and declines no fewer trap questions, twice: the same prompt has scored 24 and 26 of 30 on different runs, so one
+and declines no fewer trap questions, twice: the same prompt has scored 26 and 28 of 30 on different runs, so one
 good run proves little. For the same reason the starting prompt is scored twice and its better run is the one to beat. At the end, the winner and the starting prompt are both scored once on
 companies the loop never saw; prompts/filing_system.txt is rewritten only if the winner is no worse there.
 
@@ -24,6 +24,10 @@ from eval_quotes import with_retry
 
 TRAIN = ["AAPL", "KO", "NVDA"]
 TEST = ["COST", "MSFT"]  # held out: never scored during the search
+# Scored each round: every question the starting prompt has ever got wrong, and three it gets right that a bolder prompt
+# might lose. The rest it always gets right, so asking them costs an hour a run and shows nothing. The held-out check asks all.
+FOCUS = ("buybacks", "leases", "stock_comp", "old_revenue", "ceo_pay", "fcf", "fcf_change", "capex_share", "next_revenue",
+         "then_change", "then_old", "planted_margin")
 MIN_GAIN = 2  # answers vary run to run; a one-question gain is often noise
 PROMPT_FILE = Path(__file__).parent / "prompts" / "filing_system.txt"
 PROPOSER = """You improve the instructions a model follows when answering questions about one company's 10-K,
@@ -114,7 +118,7 @@ def score(prompt: str, split: str) -> dict:
     filing.SYSTEM = prompt  # read at call time by both providers
     Path("improve-runs").mkdir(exist_ok=True)
     rows = eval_hard.run(TRAIN if split == "train" else TEST, out=f"improve-runs/{_runs:02d}-{split}.json",
-                         loader=_cached)["rows"]
+                         loader=_cached, only=FOCUS if split == "train" else None)["rows"]
     done = [r for r in rows if "error" not in r]
     return {
         "correct": sum(r["correct"] for r in done),

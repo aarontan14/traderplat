@@ -1024,6 +1024,12 @@ def test_hard_eval_truths_come_from_the_fiscal_year_before_filing():
     assert t["dividends"] == [] and t["unrecognized_tax"] == []  # not reported: the question is skipped
 
 
+def test_the_loop_focuses_on_questions_that_exist():
+    from eval_hard import FOLLOW_UPS, HARDER, QUESTIONS
+    from improve_prompt import FOCUS
+    assert set(FOCUS) <= {q for q, *_ in [*QUESTIONS, *HARDER, *sum(FOLLOW_UPS, [])]} | {"planted_margin"}
+
+
 def _eval_facts():
     y = lambda n: (f"{n}-01-01", f"{n}-12-31")
     a = lambda *v: [(*y(n), x, "10-K") for n, x in zip((2023, 2024, 2025), v)]
