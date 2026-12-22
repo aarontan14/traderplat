@@ -267,7 +267,8 @@ document.addEventListener("click", e => { if (!$("watch").contains(e.target)) $(
 function render() {
   const s = data.summary;
   $("company").textContent = `${data.name} at $${data.price.toFixed(2)}`;
-  $("note").textContent = `Price ${data.price_note}. Ratios use the last four reported quarters; balance sheet at ${data.balance_date}.`;
+  $("note").textContent = `Price ${data.price_note}. Ratios use the last four reported quarters; balance sheet at ${data.balance_date}.` +
+    (data.shares_note ? " " + data.shares_note : "");
   const group = (title, rows) => `<dl><h2>${title}</h2>${rows.map(([k, v]) =>
     `<div><dt>${k}</dt><dd>${v}</dd></div>`).join("")}</dl>`;
   $("strip").innerHTML = [

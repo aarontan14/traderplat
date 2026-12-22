@@ -29,6 +29,11 @@ BALANCE = {  # a shorter version of edgar.balance_at, which the stock page uses
     "commercial_paper": ("us-gaap", ("CommercialPaper",), "USD"),
     "shares": ("dei", ("EntityCommonStockSharesOutstanding",), "shares"),
 }
+QUARTER = {  # figures for the quarter's three months, not a balance on its last day
+    # Fallback share count. Companies with several share classes (Alphabet, Meta) give the cover-page count per
+    # class, and frames leave out per-class figures; their diluted average is reported whole.
+    "diluted_shares": ("us-gaap", ("WeightedAverageNumberOfDilutedSharesOutstanding",), "shares"),
+}
 
 
 def merge_max(frames: list[dict]) -> dict[int, tuple[str, float]]:
@@ -69,7 +74,7 @@ def screen_rows(frames: dict, tickers: dict[int, str], years: tuple[int, ...]) -
             "ticker": ticker, "name": names[cik], "year": year, "revenue": revenue,
             "revenue_growth": revenue / prior - 1 if prior and prior > 0 else None,
             "net_income": net_income, "net_margin": ratio(net_income), "fcf": fcf, "fcf_margin": ratio(fcf),
-            "net_cash": net_cash, "shares": get("shares", None, cik),
+            "net_cash": net_cash, "shares": get("shares", None, cik) or get("diluted_shares", None, cik),
         })
     return rows
 
@@ -97,9 +102,9 @@ def fetch_screen(today: date | None = None) -> dict:
     for metric, tags in ANNUAL.items():
         for y in years:
             jobs[(metric, y)] = [("us-gaap", t, "USD", f"CY{y}") for t in tags]
-    for metric, (taxonomy, tags, unit) in BALANCE.items():
-        for q in _quarters(today):
-            jobs[(metric, q)] = [(taxonomy, t, unit, q) for t in tags]
+    for metric, (taxonomy, tags, unit) in (BALANCE | QUARTER).items():
+        for q in _quarters(today):  # CY2026Q3I is the balance on the quarter's last day, CY2026Q3 the quarter
+            jobs[(metric, q)] = [(taxonomy, t, unit, q if metric in BALANCE else q.removesuffix("I")) for t in tags]
     calls = sorted({c for cs in jobs.values() for c in cs})
     with ThreadPoolExecutor(6) as pool:  # SEC allows 10 requests a second
         got = dict(zip(calls, pool.map(lambda c: _frame(*c), calls)))

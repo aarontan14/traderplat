@@ -938,3 +938,36 @@ def test_handle_watchlists_saves_json_and_refuses_other_content_types(tmp_path):
     path.write_text("{broken")
     status, body = handle_watchlists(path)
     assert status == 500 and "watchlists.json" in body["error"]
+
+
+# --- Companies without a single share count ---
+
+def test_screen_falls_back_to_diluted_average_shares_when_the_cover_count_is_split_by_class():
+    # Alphabet and Meta give their cover-page count per share class, which SEC's frames leave out.
+    from screener import screen_rows
+    f = {("revenue", 2025): _frame((1, "One class", 100), (2, "Two classes", 100), (3, "No count", 100)),
+         ("shares", None): _frame((1, "One class", 10)),
+         ("diluted_shares", None): _frame((1, "One class", 11), (2, "Two classes", 25))}
+    rows = {r["ticker"]: r for r in screen_rows(f, {1: "ONE", 2: "TWO", 3: "NONE"}, years=(2025, 2024))}
+    assert rows["ONE"]["shares"] == 10 and rows["TWO"]["shares"] == 25 and rows["NONE"]["shares"] is None
+
+
+def test_summary_without_a_share_count_leaves_only_the_per_share_dependent_ratios_blank():
+    from stock import summary
+    ttm = {"revenue": 400.0, "net_income": 40.0, "operating_income": 60.0, "d_and_a": 20.0, "fcf": 50.0,
+           "sbc": 10.0, "dps": 1.0, "dividends_paid": 10.0}
+    s = summary(price=80.0, shares=None, ttm=ttm, cash=100.0, debt=300.0, equity=200.0, growth={})
+    assert [s[k] for k in ("market_cap", "ps", "ev_ebitda", "pb", "fcf_yield", "fcf_after_sbc_yield")] == [None] * 6
+    assert s["operating_margin"] == pytest.approx(0.15) and s["dividend_yield"] == pytest.approx(1 / 80)
+    assert s["sbc_share_of_fcf"] == pytest.approx(0.2) and s["payout"] == pytest.approx(0.25)
+
+
+def test_stock_page_still_shows_a_company_with_no_share_count_and_says_why():
+    # Visa reports shares only per class, converting to Class A at different rates, so none can be derived.
+    import server
+    server._cache.clear()
+    facts = _facts()
+    del facts["us-gaap"]["WeightedAverageNumberOfDilutedSharesOutstanding"]
+    status, body = server.handle_stock("ticker=tst", lambda t: ("Test Co", facts), lambda t: (50.0, "now"), lambda t: {})
+    assert status == 200, body
+    assert body["shares"] is None and body["summary"]["market_cap"] is None and "share count" in body["shares_note"]

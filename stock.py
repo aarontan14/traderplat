@@ -107,18 +107,18 @@ def _yoy(quarterly: dict[str, float]) -> float | None:
     return quarterly[last] / quarterly[prior[-1]] - 1
 
 
-def summary(price: float, shares: float, ttm: dict, cash: float, debt: float, equity: float,
+def summary(price: float, shares: float | None, ttm: dict, cash: float, debt: float, equity: float,
             growth: dict) -> dict:
     """Valuation, cash-flow, margin, balance-sheet and dividend ratios. None where an input is missing."""
     div = lambda a, b: a / b if a is not None and b else None
-    mcap = price * shares
+    mcap = price * shares if shares else None  # without a share count, every ratio built on market value is blank
     ebitda = ttm["operating_income"] + ttm["d_and_a"] if "operating_income" in ttm and "d_and_a" in ttm else None
     fcf, sbc = ttm.get("fcf"), ttm.get("sbc")
     return {
         "market_cap": mcap,
         "pe": div(price, ttm.get("eps")) if (ttm.get("eps") or 0) > 0 else None,
         "ps": div(mcap, ttm.get("revenue")),
-        "ev_ebitda": div(mcap + debt - cash, ebitda) if (ebitda or 0) > 0 else None,
+        "ev_ebitda": div(mcap + debt - cash, ebitda) if mcap and (ebitda or 0) > 0 else None,
         "pb": div(mcap, equity) if equity > 0 else None,
         "fcf_yield": div(fcf, mcap),
         "fcf_after_sbc_yield": div(fcf - sbc, mcap) if fcf is not None and sbc is not None else None,
@@ -147,9 +147,11 @@ def analyse_stock(name: str, facts: dict, price: float, closes: dict[str, float]
     cover = _latest(facts.get("dei", {}), "EntityCommonStockSharesOutstanding", "shares", since=since)
     annual_shares = s["shares"]["annual"]
     shares = cover[1] if cover else latest_ttm.get("shares") or (annual_shares[max(annual_shares)] if annual_shares else None)
-    if not shares:
-        raise SystemExit("No share count in EDGAR for this company.")
+    # Visa reports shares only per class, and its classes convert to Class A at different rates, so no count can
+    # be summed from them. The page still shows everything that doesn't need one.
+    note = None if shares else ("No share count in SEC data for this company (it reports shares per class), "
+                                "so market value and the ratios built on it are blank.")
     growth = {m: _yoy(s[m]["quarterly"]) for m in ("revenue", "net_income")}
-    return {"name": name, "price": price, "shares": shares, "balance_date": on,
+    return {"name": name, "price": price, "shares": shares, "shares_note": note, "balance_date": on,
             "summary": summary(price, shares, latest_ttm, cash, debt, equity, growth),
             "series": s, "closes": closes}

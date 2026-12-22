@@ -99,8 +99,8 @@ Watchlists live in `watchlists.json` beside the app, not in the browser. They su
 ## Limits
 
 - Companies that file under IFRS (most foreign companies, which file a 20-F) have no data here.
-- The screener's market cap, P/E and FCF yield are blank for companies with several share classes, such as Alphabet and Meta, because their cover pages give no single share count. Its free cash flow means little for banks and insurers.
-- Visa has no usable share count in SEC data, so its valuation ratios are blank.
+- Companies with several share classes give their cover-page share count per class, which SEC's bulk data leaves out. The screener then uses the latest quarter's average diluted share count, as the Analysis page does. That covers Alphabet and Meta, but not companies that report no undivided count at all, such as Berkshire Hathaway. The screener's free cash flow means little for banks and insurers.
+- Visa reports shares only per class, and its classes convert to Class A at different rates, so no count can be added up from SEC data. Its Analysis page shows everything except market value and the ratios built on it. On the DCF page, enter a share count yourself.
 - ExxonMobil's new holding company hasn't filed an annual report yet, so its trailing figures are blank until it does.
 - Upcoming earnings dates are estimates unless Finnhub has what looks like an announced date. The page marks which is which.
 - Prices come from an unofficial Yahoo Finance endpoint, which can change without notice.
