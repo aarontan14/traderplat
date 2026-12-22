@@ -4,7 +4,7 @@ A small stock research app that runs on your own machine. It reads US companies'
 
 - **Insights** (`/insights`): your own watchlists, then stocks grouped by fixed themes. Each card shows the price, a one-year chart, P/E, free cash flow yield and revenue growth. Watchlists are created, renamed and deleted on the page, and tickers added or removed there. They're kept in `watchlists.json` (not in Git).
 - **Screener** (`/screener`): every US company that files a 10-K, filtered on revenue, growth, margins and net cash. The top 50 results also get market cap, P/E and FCF yield.
-- **Earnings** (`/earnings`): a week-by-week calendar of when companies report, what they reported, and when they report next.
+- **Earnings** (`/earnings`): a week-by-week calendar of when companies report, what they reported, and when they report next. It opens on your watchlists, if you have any, or shows the themes.
 - **Analysis** (`/stock`): ratios, a daily candlestick chart with volume and 50- and 200-day averages, 14 charts with quarterly, trailing-twelve-month and annual views, and an AI-written company overview with a bull and bear case. Every claim in the overview links to a quote from the 10-K. Insider trades lists what executives, directors and 10% owners bought and sold in the last 180 days. A watchlist menu beside the company name adds the stock to any of your lists, or to a new one.
 - **Valuation** (`/`): a discounted cash flow model with bear, base and bull scenarios. The discount rate is estimated automatically. You can also ask questions of the latest 10-K and get answers with quotes.
 

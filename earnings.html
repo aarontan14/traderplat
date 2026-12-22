@@ -31,6 +31,7 @@
   .chips button, .weeknav button { font: inherit; font-weight: 500; color: var(--ink-2); background: var(--surface);
           border: 1px solid var(--border); border-radius: 999px; padding: 6px 14px; cursor: pointer; }
   .chips button[aria-pressed=true] { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .chips .sep { width: 1px; background: var(--border); margin: 0 4px; }
   .weeknav { display: flex; align-items: center; gap: 8px; margin: 8px 0 12px; flex-wrap: wrap; }
   .weeknav strong { min-width: 220px; text-align: center; }
   .week { display: grid; grid-template-columns: repeat(5, 1fr); gap: 10px; }
@@ -62,7 +63,8 @@
     Upcoming dates come from Finnhub when a key is set; it doesn't say which dates companies have confirmed.
     Otherwise they're estimated from each company's calendar a year earlier ("est."). Not investment advice.</p>
   <nav><a href="/insights">Insights</a><a href="/screener">Screener</a><a class="on" href="/earnings">Earnings</a><a href="/stock">Analysis</a><a href="/">Valuation (DCF)</a></nav>
-  <div class="chips" id="chips" role="group" aria-label="Theme"></div>
+  <div class="chips" id="chips" role="group" aria-label="Watchlist or theme"></div>
+  <p class="muted" id="hint" hidden></p>
   <p class="muted" id="status">Loading…</p>
   <p class="muted" id="source"></p>
   <div class="weeknav">
@@ -95,10 +97,18 @@ const short = name => name.replace(/,? (INC|CORP|CO|COMPANY|CORPORATION|HOLDINGS
 const now = new Date(), todayT = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate());
 // Weekends show the coming week, since nothing reports on Saturday or Sunday.
 const thisWeek = monday(todayT + ([0, 6].includes(new Date(todayT).getUTCDay()) ? 2 * DAY : 0));
-let week = thisWeek, themes = {}, theme = "All", data = {};
+let week = thisWeek, data = {};
+
+// What the page can show: the user's watchlists (edited on the Insights page), then everything, then the fixed
+// themes. Kinds are kept apart, so a watchlist may share a theme's name.
+let themes = {}, lists = {}, current = {kind: "all", name: "All"};
+const errors = {};  // ticker -> why it couldn't be loaded
+const flat = groups => [...new Set(Object.values(groups).flat())];
+const tickersOf = ({kind, name}) => kind === "list" ? lists[name] : kind === "theme" ? themes[name]
+  : kind === "lists" ? flat(lists) : [...new Set([...flat(lists), ...flat(themes)])];
 
 function events() {
-  const tickers = theme === "All" ? Object.keys(data) : themes[theme].filter(t => data[t]);
+  const tickers = tickersOf(current).filter(t => data[t]);
   const out = [];
   for (const t of tickers) {
     const d = data[t];
@@ -137,7 +147,7 @@ function renderWeek() {
 }
 
 function renderTable() {
-  const tickers = theme === "All" ? Object.keys(data) : themes[theme].filter(t => data[t]);
+  const tickers = tickersOf(current).filter(t => data[t]);
   const rows = tickers.map(t => data[t]).sort((a, b) => (a.next?.date ?? "9").localeCompare(b.next?.date ?? "9"));
   document.getElementById("rows").innerHTML = rows.map(d => {
     const r = d.reports[0] ?? {}, n = d.next;
@@ -150,38 +160,90 @@ function renderTable() {
   }).join("");
 }
 
-const render = () => { renderWeek(); renderTable(); };
-document.getElementById("prev").onclick = () => { week -= 7 * DAY; renderWeek(); };
-document.getElementById("next").onclick = () => { week += 7 * DAY; renderWeek(); };
-document.getElementById("today").onclick = () => { week = thisWeek; renderWeek(); };
-
-fetch("/themes.json").then(r => r.json()).then(async t => {
-  themes = t;
-  const chips = document.getElementById("chips");
-  for (const name of ["All", ...Object.keys(themes)]) {
-    const b = document.createElement("button");
-    b.type = "button"; b.textContent = name; b.setAttribute("aria-pressed", name === theme);
-    b.onclick = () => { theme = name; chips.querySelectorAll("button").forEach(x => x.setAttribute("aria-pressed", x === b)); render(); };
-    chips.append(b);
-  }
-  const queue = [...new Set(Object.values(themes).flat())], total = queue.length, failed = [], status = document.getElementById("status");
-  let done = 0;
-  render();
-  // Six requests at a time: the server fetches each company's filings from the SEC, which limits request rates.
-  await Promise.all(Array.from({length: 6}, async () => {
-    for (let tk; (tk = queue.shift()); ) {
-      const d = await fetch("/api/earnings?ticker=" + tk).then(r => r.json()).catch(() => ({error: "unreachable"}));
-      if (d.error) failed.push(tk); else data[tk] = d;
-      status.textContent = `Loading ${++done} of ${total}…`;
-      render();
-    }
-  }));
+function renderStatus() {
+  const all = tickersOf(current), done = all.filter(t => data[t] || errors[t]).length, failed = all.filter(t => errors[t]);
+  const status = document.getElementById("status");
+  status.textContent = done < all.length ? `Loading ${done} of ${all.length}…`
+    : failed.length ? `Couldn't load ${failed.map(t => `${t} (${errors[t].replace(/\.$/, "")})`).join("; ")}.` : "";
+  status.hidden = !status.textContent;
   const note = Object.values(data)[0]?.calendar_note;
   document.getElementById("source").textContent = note === "Finnhub" ? "Upcoming dates and forecasts: Finnhub."
     : note === "no key" ? "Upcoming dates are estimates: set FINNHUB_API_KEY for Finnhub's calendar."
     : note ? `${note}: upcoming dates are estimates for now.` : "";
-  status.textContent = failed.length ? `Couldn't load: ${failed.join(", ")}.` : "";
-  status.hidden = !failed.length;
+}
+
+const render = () => { renderWeek(); renderTable(); renderStatus(); };
+document.getElementById("prev").onclick = () => { week -= 7 * DAY; renderWeek(); };
+document.getElementById("next").onclick = () => { week += 7 * DAY; renderWeek(); };
+document.getElementById("today").onclick = () => { week = thisWeek; renderWeek(); };
+
+// Companies are loaded only when a group that holds them is opened, that group first. Six requests at a time: the
+// server fetches each company's filings from the SEC, which limits request rates.
+let queue = [], busy = 0;
+const asked = new Set();
+
+function want(tickers) {
+  for (const t of tickers) if (errors[t]) { delete errors[t]; asked.delete(t); }  // opening a group again retries
+  const first = tickers.filter(t => !asked.has(t) || queue.includes(t));
+  first.forEach(t => asked.add(t));
+  queue = [...first, ...queue.filter(t => !first.includes(t))];
+  while (busy < 6 && queue.length) worker();
+}
+
+async function worker() {
+  busy++;
+  for (let t; (t = queue.shift()); ) {
+    const d = await fetch("/api/earnings?ticker=" + encodeURIComponent(t)).then(r => r.json())
+      .catch(() => ({error: "Couldn't reach the local server."}));
+    if (d.error) errors[t] = d.error; else data[t] = d;
+    render();
+  }
+  busy--;
+}
+
+function show(kind, name) {
+  current = {kind, name};
+  history.replaceState(null, "", "/earnings" + (kind === "all" ? "?theme=All" : kind === "lists" ? "" : `?${kind}=${encodeURIComponent(name)}`));
+  document.querySelectorAll("#chips button").forEach(b =>
+    b.setAttribute("aria-pressed", b.dataset.kind === kind && b.textContent === name));
+  const hint = document.getElementById("hint"), edit = kind === "list" ? "?list=" + encodeURIComponent(name) : "";
+  const link = text => `<a href="/insights${edit}">${text}</a>`;
+  hint.innerHTML = kind === "list" || kind === "lists"
+    ? (tickersOf(current).length ? "" : "No stocks here yet. ") + link(kind === "list" ? "Edit this list" : "Edit your lists") + " on the Insights page."
+    : Object.keys(lists).length ? "" : `To follow your own stocks here, ${link("make a watchlist")} on the Insights page.`;
+  hint.hidden = !hint.innerHTML;
+  want(tickersOf(current));
+  render();
+}
+
+Promise.all([
+  fetch("/themes.json").then(r => r.json()),
+  // If the lists can't be read, the themes still show, with the reason above the calendar.
+  fetch("/api/watchlists").then(r => r.json()).catch(() => ({error: "couldn't reach the local server."})),
+]).then(([t, l]) => {
+  themes = t;
+  lists = l.error ? {} : l;
+  const bar = document.getElementById("chips"), names = Object.keys(lists);
+  const chip = (kind, name) => {
+    const b = document.createElement("button");
+    b.type = "button"; b.textContent = name; b.dataset.kind = kind; b.onclick = () => show(kind, name);
+    bar.append(b);
+  };
+  if (names.length > 1) chip("lists", "My lists");
+  names.forEach(n => chip("list", n));
+  if (names.length) bar.insertAdjacentHTML("beforeend", '<span class="sep" aria-hidden="true"></span>');
+  chip("all", "All");
+  Object.keys(themes).forEach(n => chip("theme", n));
+  const q = new URLSearchParams(location.search), list = q.get("list"), theme = q.get("theme");
+  if (lists[list]) show("list", list);
+  else if (themes[theme]) show("theme", theme);
+  else if (theme === "All" || !names.length) show("all", "All");
+  else if (names.length > 1) show("lists", "My lists");
+  else show("list", names[0]);
+  if (l.error) {
+    const hint = document.getElementById("hint");
+    hint.hidden = false; hint.textContent = "Your watchlists couldn't be loaded: " + l.error;
+  }
 });
 </script>
 </body>
