@@ -204,7 +204,8 @@ def _facts(extra_gaap=None, dei=None):
 
 def test_fcf_deducts_stock_comp_and_adds_back_after_tax_interest():
     # OCF 120 - capex 20 - SBC 10 + interest 10 x (1 - 21% tax) = 97.9
-    extra = {"ShareBasedCompensation": _usd(10, start="2025-01-01"), "InterestPaidNet": _usd(10, start="2025-01-01")}
+    extra = {"ShareBasedCompensation": _usd(10, start="2025-01-01"), "InterestPaidNet": _usd(10, start="2025-01-01"),
+             "LongTermDebt": _usd(200)}
     assert extract_inputs(_facts(extra))[0].fcf == pytest.approx(97.9)
 
 
@@ -879,9 +880,7 @@ def test_screen_rows_use_each_companys_latest_full_year():
         ("net_income", 2025): _frame((1, "June Co", 18), (2, "Dec Co", -11)),
         ("ocf", 2026): _frame((1, "June Co", 30)), ("ocf", 2025): _frame((2, "Dec Co", 40)),
         ("capex", 2026): _frame((1, "June Co", 6)), ("capex", 2025): _frame((2, "Dec Co", 10)),
-        ("cash", None): _frame((1, "June Co", 50), (2, "Dec Co", 5)),
-        ("investments", None): _frame((1, "June Co", 10)),
-        ("debt", None): _frame((1, "June Co", 20), (2, "Dec Co", 30)),
+        ("net_cash", None): _frame((1, "June Co", 40), (2, "Dec Co", -25)),
         ("shares", None): _frame((1, "June Co", 10)),
     }
     rows = {r["ticker"]: r for r in screen_rows(f, {1: "JUNE", 2: "DEC"}, years=(2026, 2025, 2024))}
@@ -1144,6 +1143,112 @@ def test_missing_cash_and_debt_are_unknown_not_zero():
     facts["us-gaap"] = {k: v for k, v in facts["us-gaap"].items() if "Cash" not in k or "Activities" in k}
     s = analyse_stock("Bank", facts, 50.0, {})["summary"]
     assert (s["cash"], s["debt"], s["net_cash"], s["ev_ebitda"]) == (None,) * 4
+
+
+# --- Cash, debt and stale figures: each case is a company the app got wrong ---
+
+@pytest.mark.parametrize("company, tags, want", [
+    ("AT&T: debt only under the lease tag, plus this year's part",
+     {"CashAndCashEquivalentsAtCarryingValue": 11, "LongTermDebtAndCapitalLeaseObligations": 150, "DebtCurrent": 9}, (11, 159)),
+    ("UnitedHealth: DebtCurrent was left out",
+     {"CashAndCashEquivalentsAtCarryingValue": 26, "LongTermDebtNoncurrent": 69, "DebtCurrent": 6}, (26, 75)),
+    ("Cigna: DebtCurrent already includes commercial paper",
+     {"CashAndCashEquivalentsAtCarryingValue": 5, "LongTermDebtAndCapitalLeaseObligations": 29, "DebtCurrent": 2.3, "CommercialPaper": 0.5}, (5, 31.3)),
+    ("PepsiCo: short-term borrowings include commercial paper",
+     {"CashAndCashEquivalentsAtCarryingValue": 9, "LongTermDebtAndCapitalLeaseObligations": 43, "ShortTermBorrowings": 9, "CommercialPaper": 5}, (9, 52)),
+    ("Amazon: the largest investment tag includes cash; total debt includes the current part",
+     {"CashAndCashEquivalentsAtCarryingValue": 56, "MarketableSecuritiesCurrent": 58, "AvailableForSaleSecuritiesDebtSecurities": 146,
+      "LongTermDebt": 181, "LongTermDebtNoncurrent": 173, "LongTermDebtCurrent": 7}, (114, 181)),
+    ("Target: cash and short-term investments in one tag",
+     {"CashCashEquivalentsAndShortTermInvestments": 4, "ShortTermInvestments": 3, "LongTermDebtNoncurrent": 14}, (4, 14)),
+    ("Chevron: cash only in the total with restricted cash", {"CashCashEquivalentsRestrictedCashAndRestrictedCashEquivalents": 14, "LongTermDebt": 40}, (14, 40)),
+    ("Chevron in a 10-Q: only its short-term borrowing", {"CashAndCashEquivalentsAtCarryingValue": 14, "ShortTermBorrowings": 1}, (14, None)),
+    ("nothing filed", {}, (None, None)),
+])
+def test_cash_and_debt_across_the_tags_companies_use(company, tags, want):
+    from edgar import cash_and_debt
+    assert cash_and_debt(tags.get, interest=1) == want
+
+
+def test_missing_debt_is_unknown_only_if_the_company_recently_owed_some():
+    from edgar import balance_at
+    usd = lambda *facts: {"units": {"USD": [{"end": e, "val": v} for e, v in facts]}}
+    cash = {"CashAndCashEquivalentsAtCarryingValue": usd(("2026-09-30", 10))}
+    assert balance_at(cash, "2026-09-30") == (10, 0)
+    assert balance_at(cash | {"LongTermDebt": usd(("2025-12-31", 7))}, "2026-09-30") == (10, None)
+    assert balance_at(cash | {"LongTermDebt": usd(("2019-12-31", 7))}, "2026-09-30") == (10, 0)
+    # Ford's data has interest paid but no total debt; it showed $37M, which was only other owners' share.
+    ford = {"InterestExpenseNonoperating": usd(("2026-09-30", 1)), "MinorityInterest": usd(("2026-09-30", 0.04))}
+    assert balance_at(cash | ford, "2026-09-30") == (10, None)
+    # Monster Beverage pays a trivial amount of interest: no reason to doubt that it has no real debt.
+    assert balance_at(cash | {"InterestPaidNet": usd(("2026-09-30", 0.01))}, "2026-09-30") == (10, 0)
+    assert balance_at(cash | {"MinorityInterest": usd(("2026-09-30", 2))}, "2026-09-30") == (10, 2)
+
+
+def test_dcf_uses_the_annual_balance_sheet_or_declines_when_debt_is_unknown():
+    facts = _facts()
+    gaap = facts["us-gaap"]
+    fy = max(f["end"] for f in gaap["NetCashProvidedByUsedInOperatingActivities"]["units"]["USD"])
+    later = fy[:4] + "-12-31" if fy[5:] < "12-31" else f"{int(fy[:4]) + 1}-03-31"
+    usd = lambda *rows: {"units": {"USD": [{"end": e, "val": v, "form": "10-K"} for e, v in rows]}}
+    gaap["CashAndCashEquivalentsAtCarryingValue"] = usd((fy, 50), (later, 60))
+    gaap["LongTermDebt"] = usd((fy, 30))
+    inp, _, notes = extract_inputs(facts, shares=10)
+    assert (inp.cash, inp.debt, notes["balance_date"]) == (50, 30, fy)
+    del gaap["LongTermDebt"]
+    gaap["InterestExpense"] = usd((fy, 2))
+    with pytest.raises(SystemExit, match="No total debt"):
+        extract_inputs(facts, shares=10)
+    gaap["Deposits"], gaap["Assets"] = usd((later, 50)), usd((later, 100))
+    with pytest.raises(SystemExit, match="deposits"):
+        extract_inputs(facts, shares=10)
+
+
+def test_screener_net_cash_uses_one_date_per_company_and_the_stock_pages_rule():
+    from screener import BALANCE_TAGS, net_cash_frame
+    empty = {t: {"data": []} for t in BALANCE_TAGS}
+    newer = empty | {"CashAndCashEquivalentsAtCarryingValue": _frame((1, "Filed", 50))}
+    older = empty | {"CashAndCashEquivalentsAtCarryingValue": _frame((1, "Filed", 40), (2, "Late", 30)),
+                     "LongTermDebtAndCapitalLeaseObligations": _frame((1, "Filed", 20), (2, "Late", 100))}
+    got = {r["cik"]: r["val"] for r in net_cash_frame([newer, older])["data"]}
+    assert got == {1: 50, 2: -70}
+    owes = {r["cik"]: r["val"] for r in net_cash_frame([newer, older], interest={1: 3})["data"]}
+    assert owes[1] is None  # it paid interest last year, so no debt figure means unknown, not none
+    bank = newer | {"Deposits": _frame((1, "Filed", 60)), "Assets": _frame((1, "Filed", 100))}
+    assert net_cash_frame([bank])["data"][0]["val"] is None
+
+
+
+def _duration(*rows):
+    return [{"start": s, "end": e, "val": v, "form": f} for s, e, v, f in rows]
+
+
+def test_trailing_year_survives_a_quarter_missing_from_the_data():
+    # Cardinal Health: SEC's data has no March 2026 quarter, which left its latest trailing year at December 2025.
+    from stock import periods
+    p = periods(_duration(("2025-07-01", "2025-09-30", 450, "10-Q"), ("2025-10-01", "2025-12-31", 467, "10-Q"),
+                          ("2025-07-01", "2026-06-30", 1714, "10-K"), ("2026-07-01", "2026-09-30", 554, "10-Q")))
+    assert p["ttm"]["2026-06-30"] == 1714 and p["ttm"]["2026-09-30"] == 1714 + 554 - 450
+
+
+def test_ratios_never_mix_an_old_figure_with_current_ones():
+    from datetime import date, timedelta
+    from stock import analyse_stock
+    end = date.today() - timedelta(days=60)
+    year = lambda e, v: _duration(((e - timedelta(days=364)).isoformat(), e.isoformat(), v, "10-K"))
+    gaap = {"Revenues": {"units": {"USD": year(end, 1000)}}, "NetIncomeLoss": {"units": {"USD": year(end, 100)}},
+            "OperatingIncomeLoss": {"units": {"USD": year(end - timedelta(days=364 * 9), 900)}},  # J&J dropped this in 2015
+            "EarningsPerShareDiluted": {"units": {"USD/shares": year(end, 2.0)}}}
+    got = analyse_stock("Test", {"us-gaap": gaap}, 40.0, {})
+    assert got["summary"]["operating_margin"] is None and got["summary"]["net_margin"] == pytest.approx(0.1)
+    assert got["summary"]["pe"] == 20
+
+
+def test_a_company_with_no_recent_filings_in_the_data_is_flagged():
+    from stock import analyse_stock
+    quarters = _duration(("2024-01-01", "2024-03-31", 10, "10-Q"), ("2024-04-01", "2024-06-30", 10, "10-Q"))
+    note = analyse_stock("Test", {"us-gaap": {"NetIncomeLoss": {"units": {"USD": quarters}}}}, 40.0, {})["shares_note"]
+    assert "nothing newer than 2024-06-30" in note
 
 
 # --- Watchlists ---

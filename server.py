@@ -265,7 +265,7 @@ def handle_insiders(query: str, subs=fetch_submissions) -> tuple[int, dict]:
 
 
 def handle_screen(fetch=fetch_screen) -> tuple[int, dict]:
-    with _screen_lock:  # ~40 SEC requests; one build at a time
+    with _screen_lock:  # ~105 SEC requests; one build at a time
         if not _screen or time.monotonic() - _screen[0] > 12 * 3600:
             try:
                 _screen[:] = [time.monotonic(), fetch()]

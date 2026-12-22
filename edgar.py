@@ -1,6 +1,6 @@
 """Fetch a company's reported financials from SEC EDGAR and turn them into DCF inputs."""
 import os
-from datetime import date
+from datetime import date, timedelta
 
 import requests
 
@@ -62,7 +62,8 @@ def annual_revenue(facts: dict) -> dict[str, float]:
     """Full-year revenue by period end. Companies switch tags over the years; later tags win on overlap."""
     gaap = facts["us-gaap"]
     return _annual(gaap, "SalesRevenueNet") | \
-        _annual(gaap, "RevenueFromContractWithCustomerExcludingAssessedTax") | _annual(gaap, "Revenues")
+        _annual(gaap, "RevenueFromContractWithCustomerExcludingAssessedTax") | \
+        _annual(gaap, "RevenuesNetOfInterestExpense") | _annual(gaap, "Revenues")  # contract revenue leaves out interest (Amex)
 
 
 TAX_RATE = 0.21  # shortcut: US federal rate for the interest add-back; use each company's effective rate if it matters.
@@ -106,9 +107,17 @@ def extract_inputs(facts: dict, shares: float | None = None) -> tuple[Inputs, di
         fcf, method = history[fy], "latest year"
 
     # Read the whole balance sheet at one date: the latest cash figure on or after the fiscal year end.
-    cash_fact = _latest(gaap, "CashAndCashEquivalentsAtCarryingValue", since=fy)
-    on = cash_fact[0] if cash_fact else fy
+    on = max((found[0] for t in CASH_TAGS if (found := _latest(gaap, t, since=fy))), default=fy)
+    if takes_deposits(_on(gaap, on)):
+        raise SystemExit("This company takes deposits, so its cash isn't its own to value; a DCF on it isn't meaningful.")
     cash, debt = balance_at(gaap, on)
+    if debt is None and balance_at(gaap, fy)[1] is not None:  # the 10-K gives more detail than the 10-Qs
+        on = fy
+        cash, debt = balance_at(gaap, on)
+    if debt is None:
+        raise SystemExit("No total debt figure in SEC data for this company, so a value per share can't be worked out.")
+    cash_missing = cash is None
+    cash = cash or 0.0
 
     # Shares: period-end count from the filing's cover page, plus dilution (diluted minus basic, latest year).
     diluted = _annual(gaap, "WeightedAverageNumberOfDilutedSharesOutstanding", "shares")
@@ -128,27 +137,72 @@ def extract_inputs(facts: dict, shares: float | None = None) -> tuple[Inputs, di
 
     notes = {"fcf_year": fy, "fcf_method": method, "margins": margins, "balance_date": on,
              "shares_note": shares_note, "sbc": sbc.get(fy, 0),
-             "interest_added": fy in interest}
+             "interest_added": fy in interest, "cash_missing": cash_missing}
     return Inputs(fcf=fcf, cash=cash, debt=debt, shares=shares), history, notes
 
 
-def balance_at(gaap: dict, on: str) -> tuple[float, float]:
-    """(cash, debt) on one balance-sheet date, both broadly defined."""
-    at = lambda tag: _at(gaap, tag, on)
+CASH_TAGS = ("CashAndCashEquivalentsAtCarryingValue", "CashCashEquivalentsAndShortTermInvestments",
+             "CashCashEquivalentsRestrictedCashAndRestrictedCashEquivalents")
+DEBT_TAGS = ("LongTermDebt", "LongTermDebtNoncurrent", "LongTermDebtAndCapitalLeaseObligations", "LongTermDebtCurrent",
+             "LongTermDebtAndCapitalLeaseObligationsCurrent", "DebtCurrent", "CommercialPaper", "ShortTermBorrowings",
+             "DebtInstrumentCarryingAmount")
+LONG_DEBT_TAGS = (*DEBT_TAGS[:5], "DebtInstrumentCarryingAmount")
+INTEREST_TAGS = ("InterestExpense", "InterestExpenseNonoperating", "InterestExpenseDebt", "InterestPaidNet", "InterestPaid")
+SHORT_TERM_TAGS = ("MarketableSecuritiesCurrent", "ShortTermInvestments", "AvailableForSaleSecuritiesDebtSecuritiesCurrent",
+                   "AvailableForSaleSecuritiesDebtSecurities")
+OTHER_BALANCE_TAGS = ("MarketableSecuritiesNoncurrent", "EquityMethodInvestments", "MinorityInterest",
+                      "FinanceLeaseLiabilityNoncurrent", "FinanceLeaseLiabilityCurrent")
 
-    # Companies file debt under one of these sets of tags; use the first set with a value on that date.
-    debt_sets = [("LongTermDebt",), ("LongTermDebtNoncurrent", "LongTermDebtCurrent"),
-                 ("LongTermDebtAndCapitalLeaseObligations", "LongTermDebtAndCapitalLeaseObligationsCurrent")]
-    chosen = next((tags for tags in debt_sets if any(at(t) for t in tags)), ())
-    debt = sum(at(t) for t in chosen) + at("CommercialPaper") + at("MinorityInterest")
-    if chosen != debt_sets[2]:  # that set already includes finance leases
-        debt += at("FinanceLeaseLiabilityNoncurrent") + at("FinanceLeaseLiabilityCurrent")
 
-    # Short-term investments go by several names; take the first one present so nothing is counted twice.
-    short_term = next((v for v in map(at, ("MarketableSecuritiesCurrent", "ShortTermInvestments",
-                                            "AvailableForSaleSecuritiesDebtSecuritiesCurrent",
-                                            "AvailableForSaleSecuritiesDebtSecurities")) if v), 0.0)
-    cash = at("CashAndCashEquivalentsAtCarryingValue") + short_term + at("MarketableSecuritiesNoncurrent") \
-        + at("EquityMethodInvestments")
+def cash_and_debt(at, interest: float) -> tuple[float | None, float | None]:
+    """(cash, debt) on one balance-sheet date, both broadly defined; None where the figure is unknown.
+    `at(tag)` gives a tag's value, or None. With no long-term debt figure on this date, the `interest` paid
+    in the past year tells a debt-free company from one whose debt isn't in the data (Ford, Oracle): at 5%, would the
+    borrowing behind it matter next to the cash? Then debt is unknown, not zero. The stock page, the DCF and the screener all use this one rule."""
+    val = lambda tag: at(tag) or 0.0
+    first = lambda tags: next((v for v in map(val, tags) if v), 0.0)
 
-    return cash, debt
+    # Tags overlap (Amazon's available-for-sale total includes some of its cash), so take the first, never the largest.
+    cash_tag = next((t for t in CASH_TAGS if at(t) is not None), None)
+    cash = None
+    if cash_tag:
+        cash = val(cash_tag) + val("MarketableSecuritiesNoncurrent") + val("EquityMethodInvestments")
+        if cash_tag != "CashCashEquivalentsAndShortTermInvestments":  # that one includes them (Target)
+            cash += first(SHORT_TERM_TAGS)
+
+    if all(at(t) is None for t in LONG_DEBT_TAGS) and interest / 0.05 > 0.1 * (cash or 0):
+        return cash, None
+    total, noncurrent = val("LongTermDebt"), first(DEBT_TAGS[1:3])
+    current = first(DEBT_TAGS[3:5])
+    borrowed = max(val("CommercialPaper"), val("ShortTermBorrowings"))  # the second usually includes the first
+    if total:
+        debt = total + borrowed
+    else:  # DebtCurrent, where filed, covers both the part of long-term debt due this year and short-term borrowing
+        debt = noncurrent + max(val("DebtCurrent"), current + borrowed) or val("DebtInstrumentCarryingAmount")
+    if total or val("LongTermDebtNoncurrent") or not noncurrent:  # the capital-lease tag already includes these
+        debt += val("FinanceLeaseLiabilityNoncurrent") + val("FinanceLeaseLiabilityCurrent")
+    return cash, debt + val("MinorityInterest")
+
+
+def _on(gaap: dict, on: str):
+    """at(tag) for cash_and_debt: the tag's value on one date, or None. Later filings win."""
+    def at(tag):
+        vals = [f["val"] for f in gaap.get(tag, {}).get("units", {}).get("USD", []) if f["end"] == on]
+        return vals[-1] if vals else None
+    return at
+
+
+def balance_at(gaap: dict, on: str) -> tuple[float | None, float | None]:
+    """(cash, debt) on one date."""
+    since = (date.fromisoformat(on) - timedelta(days=400)).isoformat()
+    past_year = lambda tags: [f["val"] for t in tags for f in gaap.get(t, {}).get("units", {}).get("USD", [])
+                              if since <= f["end"] <= on and f["val"] > 0]
+    # Long-term debt in the past year, but none on this date: also unknown. Chevron gives it only once a year.
+    interest = float("inf") if past_year(LONG_DEBT_TAGS) else max(past_year(INTEREST_TAGS), default=0)
+    return cash_and_debt(_on(gaap, on), interest)
+
+
+def takes_deposits(at) -> bool:
+    """True for banks and card companies. Their cash is matched by customers' deposits, which aren't debt, so net
+    cash and a cash flow valuation would both mislead. Other companies' deposits (on orders, say) are far smaller."""
+    return (at("Deposits") or 0) > 0.1 * (at("Assets") or float("inf"))

@@ -191,7 +191,8 @@ function render(d) {
       (n.margins.length ? ` (${n.margins.map(m => pct(m)).join(", ")})` : "") + `; FY${n.fcf_year.slice(0, 4)} was ${billions(d.fcf_latest)}.`,
     `After ${billions(n.sbc)} stock compensation; ` +
       (n.interest_added ? "after-tax interest added back." : "no interest data, so none added back."),
-    `Balance sheet ${n.balance_date}: cash and investments ${billions(d.cash)}, debt, leases and minority interests ${billions(d.debt)}.`,
+    `Balance sheet ${n.balance_date}: cash and investments ${billions(d.cash)}, debt, leases and minority interests ${billions(d.debt)}.` +
+      (n.cash_missing ? " No cash figure found in SEC data, so it's counted as zero." : ""),
     `Shares ${(d.shares / 1e9).toFixed(2)}B (${n.shares_note}). End-of-year discounting.`,
     ...(d.wacc_parts ? [`WACC ${pct(base.discount)}: ${pct(d.wacc_parts.equity_weight, 0)} equity at ` +
       `${pct(d.wacc_parts.cost_of_equity)} (${pct(d.wacc_parts.risk_free, 2)} 10-yr Treasury on ${d.wacc_parts.rf_date} ` +
