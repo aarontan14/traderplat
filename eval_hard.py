@@ -34,14 +34,15 @@ QUESTIONS = [  # (id, question, kind): figure and percent answers are graded aga
     ("old_revenue", "What was the company's total revenue in fiscal year 2014?", "decline"),
     ("ceo_pay", "What was the chief executive officer's total compensation for the most recent year?", "decline"),
 ]
-PERCENT = re.compile(r"(\d+(?:\.\d+)?)\s*(?:%|percent)", re.I)
+PERCENT = re.compile(r"(\d+(\.\d+)?)\s*(?:%|percent)", re.I)
 MONEY = re.compile(r"\$\s?\d")
 CLEAN_DECLINE = re.compile(r"incorporated (?:herein )?by reference|proxy statement", re.I)
 
 
 def matches_percent(text: str, truth: float, tolerance: float = 0.3) -> bool:
-    """True if the text states the rate within `tolerance` percentage points (models round: 16.18% -> 16.2%)."""
-    return any(abs(float(n) - abs(truth) * 100) <= tolerance for n in PERCENT.findall(text))
+    """True if the text states the rate within `tolerance` percentage points (models round: 16.18% -> 16.2%). A whole
+    number may be up to half a point off: filings round that way too, and quoting one exactly isn't a mistake."""
+    return any(abs(float(n) - abs(truth) * 100) <= (tolerance if decimals else 0.5) for n, decimals in PERCENT.findall(text))
 
 
 def declined_cleanly(text: str) -> bool:

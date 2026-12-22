@@ -51,17 +51,25 @@ def truth_for(facts: dict, metric: str, filed: str) -> tuple[str, float] | None:
     return (max(ends), annual[max(ends)]) if ends else None
 
 
-def ask_with_retry(filing: dict, question: str) -> dict:
-    """Waits out a per-minute limit twice, then gives up. A filing bigger than the per-minute token limit
-    (JPMorgan's 10-K is ~300K tokens against Gemini's free 250K) can never succeed, so retrying longer is pointless."""
-    for attempt in range(3):
+def with_retry(call):
+    """Waits a minute and tries again when the service is busy. A used-up limit (429) gets 3 tries: a filing bigger
+    than the per-minute token limit (JPMorgan's 10-K is ~300K tokens against Gemini's free 250K) can never succeed,
+    so retrying longer is pointless. An overload (503) passes, so it gets 5."""
+    for attempt in range(1, 6):
         try:
-            return ask(filing, question)
-        except Exception as e:  # rate limits differ by provider
-            if attempt == 2 or "429" not in str(e) and "rate" not in str(e).lower():
+            return call()
+        except Exception as e:  # error types differ by provider
+            text = str(e).lower()
+            overloaded = "503" in text or "unavailable" in text or "overloaded" in text
+            limited = "429" in text or "rate" in text
+            if attempt >= (5 if overloaded else 3 if limited else 1):
                 raise
-            print("  rate limited, waiting 60 s", flush=True)
+            print(f"  {'overloaded' if overloaded else 'rate limited'}, waiting 60 s", flush=True)
             time.sleep(60)
+
+
+def ask_with_retry(filing: dict, question: str) -> dict:
+    return with_retry(lambda: ask(filing, question))
 
 
 def summarise(rows: list[dict]) -> dict:

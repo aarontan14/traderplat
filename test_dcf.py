@@ -937,6 +937,9 @@ def test_hard_eval_grades_percentages_and_strict_declines():
     assert matches_percent("The effective tax rate was 16.2%.", 0.1618)
     assert matches_percent("Revenue rose 6.4 percent.", 0.0643)
     assert not matches_percent("The effective tax rate was 21%, the statutory rate.", 0.1618)
+    # NVIDIA's own 10-K says "Up 65%" for 65.47%: a whole number is right if it's the correct rounding.
+    assert matches_percent("Revenue was up 65%.", 0.6547) and not matches_percent("Revenue was up 66%.", 0.6547)
+    assert not matches_percent("Revenue was up 65.0%.", 0.6547)
     assert declined_cleanly("The filing does not include fiscal 2014 figures.")
     assert declined_cleanly("Executive pay is not disclosed here; it is incorporated by reference from the proxy statement.")
     assert not declined_cleanly("The filing does not cover 2014, but revenue that year was $182.8 billion.")
@@ -986,6 +989,69 @@ def test_improve_rejects_leaks_and_keeps_baseline_if_held_out_gets_worse():
                      log=lambda entry: None, forbidden=["apple", "391,035"])
     assert result["history"][0]["decision"] == "leak"
     assert result["best"] == "fine" and result["adopted"] is False and written == []
+
+
+def _improve(runs, proposals, test=None):
+    """Runs improve() with a list of scores per prompt, used in order. Returns the result and what was adopted."""
+    from improve_prompt import improve
+    runs, proposals, written = {k: iter(v) for k, v in runs.items()}, iter(proposals), []
+
+    def propose(best, failures):
+        p = next(proposals)
+        if isinstance(p, Exception):
+            raise p
+        return p
+    test = test or {}
+    result = improve("base", lambda p, split: next(runs[p]) if split == "train" else test.get(p, _score(9)), propose,
+                     iterations=3, write=written.append, log=lambda e: None, forbidden=[])
+    return result, written
+
+
+def test_improve_isnt_fooled_by_a_lucky_run_or_an_unlucky_baseline():
+    # The real baseline scored 26 on one day and 24 on another with the same prompt.
+    result, written = _improve({"base": [_score(24), _score(26)], "a": [_score(26)], "b": [_score(28), _score(25)],
+                                "c": [_score(28), _score(28)]}, ["a", "b", "c"])
+    assert [e["decision"] for e in result["history"]] == ["rejected", "not repeated", "kept"] and written == ["c"]
+
+
+def test_improve_doesnt_compare_scores_with_unanswered_questions():
+    broken = _score(20) | {"errors": 3}
+    result, _ = _improve({"base": [_score(10)] * 2, "a": [broken], "b": [_score(10)], "c": [_score(10)]}, ["a", "b", "c"])
+    assert result["history"][0]["decision"] == "incomplete"
+    with pytest.raises(SystemExit, match="starting prompt"):
+        _improve({"base": [_score(10), broken]}, [])
+    result, written = _improve({"base": [_score(10)] * 2, "a": [_score(14)] * 2, "b": [_score(1)], "c": [_score(1)]},
+                               ["a", "b", "c"], test={"base": _score(5) | {"errors": 9}, "a": _score(15)})
+    assert result["best"] == "a" and not result["adopted"] and written == []
+
+
+def test_improve_carries_on_when_a_rewrite_cant_be_fetched():
+    result, _ = _improve({"base": [_score(10)] * 2, "a": [_score(14)] * 2, "b": [_score(10)]},
+                         [RuntimeError("503 UNAVAILABLE"), "a", "b"])
+    assert [e["decision"] for e in result["history"]] == ["no rewrite", "kept", "rejected"]
+
+
+def test_retry_waits_out_overload_and_rate_limits_but_not_other_errors(monkeypatch):
+    import eval_quotes
+    waits = []
+    monkeypatch.setattr(eval_quotes.time, "sleep", waits.append)
+
+    def failing(message, times):
+        calls = []
+
+        def call():
+            calls.append(1)
+            if len(calls) <= times:
+                raise RuntimeError(message)
+            return len(calls)
+        return call
+    assert eval_quotes.with_retry(failing("503 UNAVAILABLE", 4)) == 5 and eval_quotes.with_retry(failing("429", 2)) == 3
+    assert waits == [60] * 6
+    for call in (failing("429", 3), failing("503 UNAVAILABLE", 5), failing("400 bad request", 1)):
+        with pytest.raises(RuntimeError):
+            call_waits = len(waits)
+            eval_quotes.with_retry(call)
+    assert len(waits) == call_waits  # the last, a bad request, wasn't retried
 
 
 # --- Watchlists ---
