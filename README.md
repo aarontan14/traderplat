@@ -109,9 +109,9 @@ Finnhub's free plan returns at most 1,500 rows per call and keeps the latest dat
 
 So a Finnhub date one day before the pattern is treated as a projection: the estimate stays, and Finnhub's analyst forecast is kept. The morning or evening session always comes from the company's own filing history. The API key goes in a request header, so it never appears in a URL or log.
 
-### A whole-market screen in about 105 requests
+### A whole-market screen in about 120 requests
 
-The SEC's "frames" endpoint returns one figure, such as revenue for calendar 2025, for every filer at once. About 105 of those calls (each metric's alternative tags, for four years and two balance-sheet dates) give the screen about 4,100 companies in roughly 15 seconds, within the SEC's limit of 10 a second, and the server keeps the result for 12 hours. The browser does the filtering, so changing a filter is instant. There's no free bulk price feed, so prices are fetched only for the 50 rows on screen.
+The SEC's "frames" endpoint returns one figure, such as revenue for calendar 2025, for every filer at once. About 120 of those calls (each metric's alternative tags, for four years and two balance-sheet dates) give the screen about 4,100 companies in roughly 15 seconds, within the SEC's limit of 10 a second, and the server keeps the result for 12 hours. The browser does the filtering, so changing a filter is instant. There's no free bulk price feed, so prices are fetched only for the 50 rows on screen.
 
 ### Checking the numbers against each other
 
@@ -120,6 +120,7 @@ The screener and the Analysis page get the same figures by different routes, so 
 - The screener gave AT&T $11 billion of net cash. It has about $160 billion of net debt, filed under a tag the screener didn't read.
 - Cardinal Health's P/E used 2016 earnings, and Johnson & Johnson's operating margin used 2015 profit, because each company had stopped using a tag and the app took the newest figure it could find.
 - Chevron, Procter & Gamble and Target showed $0 of cash.
+- The screener counted missing capital spending as zero, so all of ConocoPhillips's operating cash flow looked free. That affected about 700 companies.
 
 Now one rule works out cash and debt for every page. Ratios only combine figures for the same twelve months. A figure that can't be found is left blank: if a company pays enough interest to imply real borrowing but the data has no debt total, as with Oracle and Ford, its debt is unknown, not zero. Five disagreements remain, such as a small company whose filing overstates its revenue a thousandfold.
 
@@ -153,7 +154,8 @@ Watchlists live in `watchlists.json` beside the app, not in the browser. They su
 - Companies with several share classes give their cover-page share count per class, which SEC's bulk data leaves out. The screener then uses the latest quarter's average diluted share count, as the Analysis page does. That covers Alphabet and Meta, but not companies that report no undivided count at all, such as Berkshire Hathaway. The screener's free cash flow means little for banks and insurers, and insurers' net cash includes the bonds they hold to pay claims.
 - Visa reports shares only per class, and its classes convert to Class A at different rates, so no count can be added up from SEC data. Its Analysis page shows everything except market value and the ratios built on it. On the DCF page, enter a share count yourself.
 - Banks and card companies that take deposits get no net cash figure or valuation, because their cash is matched by what they owe customers. A company whose total debt isn't in SEC's data, such as Ford, gets no valuation either.
-- Verizon's and Cigna's free cash flow is blank, because they report capital spending under tags the app doesn't read.
+- Free cash flow is blank where SEC's data has no capital spending figure, as for ConocoPhillips and Cigna.
+- The valuation assumes past growth goes on, wherever it came from. Diamondback Energy grew by buying companies, so its estimate comes out at several times its price.
 - ExxonMobil's new holding company hasn't filed an annual report yet, so its trailing figures are blank until it does.
 - Upcoming earnings dates are estimates unless Finnhub has what looks like an announced date. The page marks which is which.
 - Prices come from an unofficial Yahoo Finance endpoint, which can change without notice.

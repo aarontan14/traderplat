@@ -1,7 +1,7 @@
 """Stock analysis page data: quarterly, trailing-twelve-month and annual series from SEC filings, plus key ratios."""
 from datetime import date, timedelta
 
-from edgar import _at, _latest, _on, balance_at, takes_deposits
+from edgar import CAPEX_TAGS, _at, _latest, _on, balance_at, capex_tags, takes_deposits
 
 # metric: (US-GAAP tags, later ones win where they overlap; unit; is it an average rather than a total?)
 METRICS = {
@@ -10,8 +10,7 @@ METRICS = {
     "net_income": (("ProfitLoss", "NetIncomeLoss"), "USD", False),
     "ocf": (("NetCashProvidedByUsedInOperatingActivitiesContinuingOperations",
              "NetCashProvidedByUsedInOperatingActivities"), "USD", False),
-    "capex": (("PaymentsToAcquireOtherPropertyPlantAndEquipment",  # Eli Lilly's main capex line
-               "PaymentsToAcquireProductiveAssets", "PaymentsToAcquirePropertyPlantAndEquipment"), "USD", False),
+    "capex": (CAPEX_TAGS, "USD", False),  # or a fallback: see edgar.capex_tags
     "sbc": (("ShareBasedCompensation",), "USD", False),
     "d_and_a": (("Depreciation", "DepreciationAmortizationAndAccretionNet", "DepreciationAndAmortization",
                  "DepreciationDepletionAndAmortization"), "USD", False),
@@ -42,7 +41,7 @@ def periods(facts: list[dict], average: bool = False) -> dict[str, dict[str, flo
             to_date.setdefault(f["start"], {})[f["end"]] = f["val"]
             if n in QUARTER:
                 quarters[f["end"]] = f["val"]
-            elif 350 <= n <= 380:
+            elif 350 <= n <= 380 and f["form"].startswith("10-K"):  # Amazon's 10-Qs give trailing years too
                 years[f["end"]] = f["val"]
     for start, by_end in to_date.items():
         ends = sorted(by_end)
@@ -87,7 +86,7 @@ def series(facts: dict) -> dict[str, dict[str, dict[str, float]]]:
     out = {}
     for name, (tags, unit, average) in METRICS.items():
         merged = {"quarterly": {}, "ttm": {}, "annual": {}}
-        for tag in tags:
+        for tag in capex_tags(gaap) if name == "capex" else tags:
             for kind, vals in periods(gaap.get(tag, {}).get("units", {}).get(unit, []), average).items():
                 merged[kind] |= vals
         out[name] = {k: dict(sorted(v.items())) for k, v in merged.items()}

@@ -123,9 +123,9 @@ function fair(el, t, price) {
   box.className = "fair"; box.innerHTML = "<span>Estimating value…</span>";
   el.append(box);
   value(t, price).then(d => {
-    const [bear, base, bull] = d.scenarios.map(s => s.value), usd = v => v == null ? "n/a" : "$" + Math.round(v).toLocaleString();
+    const [bear, base, bull] = d.scenarios.map(s => s.value), usd = v => v == null ? "n/a" : v < 0 ? "below $0" : "$" + Math.round(v).toLocaleString();
     const gap = Math.round((base / d.price - 1) * 100);
-    box.innerHTML = `<div class="top"><span>DCF estimate</span><b>${usd(base)} (${gap < 0 ? "−" : "+"}${Math.abs(gap)}% vs price)</b></div>
+    box.innerHTML = `<div class="top"><span>DCF estimate</span><b>${usd(base)}${base < 0 ? "" : ` (${gap < 0 ? "−" : "+"}${Math.abs(gap)}% vs price)`}</b></div>
       <div class="top"><span>Bear to bull</span><b>${usd(bear)} to ${usd(bull)}</b></div>`;
     box.title = `Base case: ${pct(d.scenarios[1].growth)} growth, ${pct(d.scenarios[1].discount)} discount rate (${d.discount_note})`;
   }, e => {  // the reason only; the advice after it is for the valuation page

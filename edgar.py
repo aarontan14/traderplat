@@ -46,6 +46,29 @@ def _annual(gaap: dict, tag: str, unit: str = "USD") -> dict[str, float]:
     return out
 
 
+CAPEX_TAGS = ("PaymentsToAcquireOtherPropertyPlantAndEquipment",  # Eli Lilly's main capex line
+              "PaymentsToAcquireProductiveAssets", "PaymentsToAcquirePropertyPlantAndEquipment")  # later ones win
+CAPEX_FALLBACKS = ("PaymentsToAcquireOtherProductiveAssets",  # Verizon; first one found wins
+                   "PaymentsForConstructionInProcess", "PaymentsForCapitalImprovements", "PaymentsToAcquireMachineryAndEquipment",
+                   "PaymentsToAcquireOilAndGasPropertyAndEquipment", "PaymentsToExploreAndDevelopOilAndGasProperties",
+                   "PaymentsToAcquireOilAndGasProperty")
+
+
+def capex_tags(gaap: dict) -> tuple[str, ...]:
+    """The tags holding a company's capital spending, later ones winning. A fallback counts only if none of the usual
+    tags is still in use: for a company that files both, the fallback is a small part of the total."""
+    def newest(tag):
+        return max((f["end"] for f in gaap.get(tag, {}).get("units", {}).get("USD", [])), default="")
+    ocf = max(map(newest, ("NetCashProvidedByUsedInOperatingActivities",
+                           "NetCashProvidedByUsedInOperatingActivitiesContinuingOperations")))
+    if not ocf:
+        return CAPEX_TAGS
+    recent = (date.fromisoformat(ocf) - timedelta(days=400)).isoformat()
+    if any(newest(t) >= recent for t in CAPEX_TAGS):
+        return CAPEX_TAGS
+    return (*(t for t in CAPEX_FALLBACKS if newest(t) >= recent), "")[:1] + CAPEX_TAGS
+
+
 def _at(gaap: dict, tag: str, end: str) -> float:
     """A balance-sheet value at exactly `end`; 0 if the tag has none on that date. Later filings win."""
     vals = [f["val"] for f in gaap.get(tag, {}).get("units", {}).get("USD", []) if f["end"] == end]
@@ -79,9 +102,9 @@ def extract_inputs(facts: dict, shares: float | None = None) -> tuple[Inputs, di
         raise SystemExit("No US-GAAP financials in EDGAR; foreign companies usually file under IFRS.")
     ocf = _annual(gaap, "NetCashProvidedByUsedInOperatingActivitiesContinuingOperations") | \
         _annual(gaap, "NetCashProvidedByUsedInOperatingActivities")
-    # Some companies (e.g. Nvidia since 2020) report capex under ProductiveAssets instead.
-    capex = _annual(gaap, "PaymentsToAcquireProductiveAssets") | \
-        _annual(gaap, "PaymentsToAcquirePropertyPlantAndEquipment")
+    capex = {}
+    for tag in capex_tags(gaap):
+        capex |= _annual(gaap, tag)
     sbc = _annual(gaap, "ShareBasedCompensation")
     interest = _annual(gaap, "InterestPaid") | _annual(gaap, "InterestPaidNet")
 

@@ -1,7 +1,7 @@
 """Whole-market screen from SEC "frames": one figure for every filer in one request.
 
 A frame holds each company's value for one calendar period (CY2025 for a full year, CY2026Q3I for a balance
-on a quarter-end date). About 105 requests give revenue, profit, cash flow and balance sheet for ~5,000
+on a quarter-end date). About 120 requests give revenue, profit, cash flow and balance sheet for ~5,000
 companies; the page filters them in the browser.
 """
 from concurrent.futures import ThreadPoolExecutor
@@ -9,7 +9,7 @@ from datetime import date, timedelta
 
 import requests
 
-from edgar import (CASH_TAGS, DEBT_TAGS, INTEREST_TAGS, OTHER_BALANCE_TAGS, SHORT_TERM_TAGS, _get, cash_and_debt,
+from edgar import (CAPEX_FALLBACKS, CAPEX_TAGS, CASH_TAGS, DEBT_TAGS, INTEREST_TAGS, OTHER_BALANCE_TAGS, SHORT_TERM_TAGS, _get, cash_and_debt,
                    takes_deposits)
 
 FRAME = "https://data.sec.gov/api/xbrl/frames/{taxonomy}/{tag}/{unit}/{period}.json"
@@ -18,11 +18,11 @@ ANNUAL = {  # metric -> alternative tags; where a company reports several, the l
                 "SalesRevenueNet"),
     "net_income": ("NetIncomeLoss", "ProfitLoss"),
     "ocf": ("NetCashProvidedByUsedInOperatingActivities",),
-    "capex": ("PaymentsToAcquirePropertyPlantAndEquipment", "PaymentsToAcquireProductiveAssets",
-              "PaymentsToAcquireOtherPropertyPlantAndEquipment"),
+    "capex": CAPEX_TAGS,
+    "capex_fallback": CAPEX_FALLBACKS,  # used only where a company files none of the tags above
 }
 BALANCE_TAGS = (*CASH_TAGS, *DEBT_TAGS, *SHORT_TERM_TAGS, *OTHER_BALANCE_TAGS, "Deposits", "Assets")
-FIRST = {"net_income"}  # here the first tag wins: ProfitLoss includes other owners' share, so it's only a fallback
+FIRST = {"net_income", "capex_fallback"}  # the first tag wins: ProfitLoss, say, includes other owners' share
 SHARES = ("dei", "EntityCommonStockSharesOutstanding", "shares")
 QUARTER = {  # figures for the quarter's three months, not a balance on its last day
     # Fallback share count. Companies with several share classes (Alphabet, Meta) give the cover-page count per
@@ -83,7 +83,10 @@ def screen_rows(frames: dict, tickers: dict[int, str], years: tuple[int, ...]) -
             continue
         revenue, prior = get("revenue", year, cik), get("revenue", year - 1, cik)
         net_income, ocf = get("net_income", year, cik), get("ocf", year, cik)
-        fcf = ocf - (get("capex", year, cik) or 0) if ocf is not None else None
+        capex = get("capex", year, cik)
+        if capex is None:
+            capex = get("capex_fallback", year, cik)
+        fcf = ocf - capex if None not in (ocf, capex) else None  # unknown spending isn't zero: ConocoPhillips
         ratio = lambda x: x / revenue if x is not None else None
         rows.append({
             "ticker": ticker, "name": names[cik], "year": year, "revenue": revenue,
@@ -115,7 +118,7 @@ def fetch_screen(today: date | None = None) -> dict:
     years = (today.year, today.year - 1, today.year - 2, today.year - 3)
     jobs = {}  # (metric, year or quarter) -> frames to merge
     for metric, tags in ANNUAL.items():
-        for y in years:
+        for y in years if metric == "revenue" else years[:-1]:  # the oldest year is only for revenue growth
             jobs[(metric, y)] = [("us-gaap", t, "USD", f"CY{y}") for t in tags]
     quarters = _quarters(today)  # CY2026Q3I is the balance on the quarter's last day, CY2026Q3 the quarter
     for q in quarters:

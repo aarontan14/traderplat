@@ -89,7 +89,7 @@ const esc = s => String(s).replace(/[&<>"]/g, c => ({"&": "&amp;", "<": "&lt;", 
 const pct = v => v == null ? "—" : (v < 0 ? "−" : "") + Math.abs(v * 100).toFixed(1) + "%";
 const signed = v => (v > 0 ? "+" : "") + pct(v);
 const times = v => v == null || v <= 0 ? "—" : v.toFixed(1) + "×";
-const usd = v => v == null ? "—" : "$" + Math.round(v).toLocaleString();
+const usd = v => v == null ? "—" : v < 0 ? "below $0" : "$" + Math.round(v).toLocaleString();
 const big = v => v == null ? "—" : (v < 0 ? "−$" : "$") + (Math.abs(v) >= 1e12 ? (Math.abs(v) / 1e12).toFixed(2) + "T" : (Math.abs(v) / 1e9).toFixed(1) + "B");
 const colour = i => `var(--s${i + 1})`;  // by the order typed, the same in the chart and the table
 let companies = [], weeks = 52, seq = 0;
@@ -102,7 +102,7 @@ const ROWS = [
   ["P/E", d => times(d.summary.pe)], ["Price / sales", d => times(d.summary.ps)],
   ["EV / EBITDA", d => times(d.summary.ev_ebitda)], ["Price / book", d => times(d.summary.pb)],
   ["FCF yield", d => pct(d.summary.fcf_yield)], ["FCF yield after stock comp", d => pct(d.summary.fcf_after_sbc_yield)],
-  ["DCF estimate", d => d.dcf ? `${usd(d.dcf.scenarios[1].value)} (${signed(d.dcf.scenarios[1].value / d.price - 1)})` : "—"],
+  ["DCF estimate", d => d.dcf ? usd(d.dcf.scenarios[1].value) + (d.dcf.scenarios[1].value < 0 ? "" : ` (${signed(d.dcf.scenarios[1].value / d.price - 1)})`) : "—"],
   ["DCF bear to bull", d => d.dcf ? `${usd(d.dcf.scenarios[0].value)} to ${usd(d.dcf.scenarios[2].value)}` : "—"],
   ["Growth, latest quarter on a year earlier"],
   ["Revenue", d => pct(d.summary.revenue_growth)], ["Earnings", d => pct(d.summary.earnings_growth)],

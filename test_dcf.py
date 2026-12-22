@@ -1251,6 +1251,32 @@ def test_a_company_with_no_recent_filings_in_the_data_is_flagged():
     assert "nothing newer than 2024-06-30" in note
 
 
+def test_capex_fallback_is_used_only_when_the_usual_tags_have_stopped():
+    from edgar import CAPEX_TAGS, capex_tags
+    usd = lambda end: {"units": {"USD": [{"end": end, "val": 1}]}}
+    ocf = {"NetCashProvidedByUsedInOperatingActivities": usd("2026-09-30")}
+    other = {"PaymentsToAcquireOtherProductiveAssets": usd("2026-09-30")}
+    main = "PaymentsToAcquirePropertyPlantAndEquipment"
+    assert capex_tags(ocf | other | {main: usd("2019-09-30")})[0] == "PaymentsToAcquireOtherProductiveAssets"  # Verizon
+    assert capex_tags(ocf | other | {main: usd("2025-12-31")}) == CAPEX_TAGS  # in use: the other is a small part
+    assert set(capex_tags(ocf)) == {"", *CAPEX_TAGS} and capex_tags({}) == CAPEX_TAGS
+
+
+def test_screener_leaves_free_cash_flow_blank_when_capex_is_unknown():
+    from screener import screen_rows
+    both = lambda a, b, c: _frame((1, "Usual", a), (2, "Fallback", b), (3, "Unknown", c))
+    f = {("revenue", 2025): both(100, 100, 100), ("ocf", 2025): both(30, 30, 30),
+         ("capex", 2025): _frame((1, "Usual", 10)), ("capex_fallback", 2025): _frame((1, "Usual", 2), (2, "Fallback", 12))}
+    rows = {r["ticker"]: r["fcf"] for r in screen_rows(f, {1: "A", 2: "B", 3: "C"}, years=(2025, 2024))}
+    assert rows == {"A": 20, "B": 18, "C": None}  # C (ConocoPhillips) showed all of its operating cash flow
+
+
+def test_a_trailing_year_in_a_10q_isnt_a_fiscal_year():
+    from stock import periods
+    p = periods(_duration(("2025-01-01", "2025-12-31", 100, "10-K"), ("2025-04-01", "2026-03-31", 110, "10-Q")))
+    assert p["annual"] == {"2025-12-31": 100}  # Amazon's 10-Qs give trailing years
+
+
 # --- Watchlists ---
 
 def test_clean_watchlists_tidies_tickers_and_names():

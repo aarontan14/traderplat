@@ -138,8 +138,8 @@ const linkStock = () => $("to-stock").href = "/stock?ticker=" + encodeURICompone
 form.ticker.addEventListener("input", linkStock); linkStock();
 const pct = (x, d = 1) => (x * 100).toFixed(d) + "%";
 const money = x => "$" + x.toLocaleString(undefined, { maximumFractionDigits: 2, minimumFractionDigits: 2 });
-const dollars = x => "$" + Math.round(x).toLocaleString();  // valuations: cents would be false precision
-const vsPrice = (v, p) => (v >= p ? "+" : "") + pct(v / p - 1, 0) + " vs price";
+const dollars = x => x < 0 ? "below $0" : "$" + Math.round(x).toLocaleString();  // valuations: cents would be false precision
+const vsPrice = (v, p) => v < 0 ? "debt exceeds the value of its cash flows" : (v >= p ? "+" : "") + pct(v / p - 1, 0) + " vs price";
 const billions = x => "$" + (x / 1e9).toFixed(1) + "B";
 let growthTouched = false, discountTouched = false, lastTicker = "", timer, seq = 0;
 
@@ -254,7 +254,7 @@ function drawHeat(s, price) {
       const c = heatColor(v, price);
       return `<td class="${i === 2 && j === 2 ? "centre" : ""}" style="background:${c.bg};color:${c.ink}"
         data-tip="${pct(s.discounts[i])} WACC, ${pct(s.terminals[j])} terminal: ${dollars(v)} (${vsPrice(v, price)})">
-        ${Math.round(v).toLocaleString()}</td>`;
+        ${v < 0 ? "&lt;0" : Math.round(v).toLocaleString()}</td>`;
     }).join("") + "</tr>";
   });
   $("heat").innerHTML = html;
