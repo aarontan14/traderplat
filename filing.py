@@ -19,16 +19,21 @@ SYSTEM = (Path(__file__).parent / "prompts" / "filing_system.txt").read_text(enc
 BLOCK_TAGS = {"p", "div", "br", "tr", "li", "h1", "h2", "h3", "h4", "h5", "h6", "table"}
 
 
-def latest_10k(ticker: str) -> dict:
-    """Name, filing date, URL and plain text of the company's most recent 10-K."""
-    name, cik, recent = fetch_submissions(ticker)
+def find_10k(name: str, cik: int, recent: dict) -> dict:
+    """Name, filing date and URL of the most recent 10-K in a company's filings table, without downloading it."""
     if "10-K" not in recent["form"]:
         raise SystemExit(f"{name} has no recent 10-K (foreign companies file 20-F instead).")
     i = recent["form"].index("10-K")  # newest first
     url = (f"https://www.sec.gov/Archives/edgar/data/{cik}/"
            f"{recent['accessionNumber'][i].replace('-', '')}/{recent['primaryDocument'][i]}")
-    html = requests.get(url, headers=HEADERS, timeout=30).text
-    return {"name": name, "filed": recent["filingDate"][i], "url": url, "text": html_to_text(html)}
+    return {"name": name, "filed": recent["filingDate"][i], "url": url}
+
+
+def latest_10k(ticker: str) -> dict:
+    """Name, filing date, URL and plain text of the company's most recent 10-K."""
+    found = find_10k(*fetch_submissions(ticker))
+    html = requests.get(found["url"], headers=HEADERS, timeout=30).text
+    return {**found, "text": html_to_text(html)}
 
 
 class _Text(HTMLParser):
