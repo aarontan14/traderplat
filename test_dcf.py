@@ -1007,6 +1007,12 @@ def test_hard_eval_grades_percentages_and_strict_declines():
     assert declined_cleanly("The filing does not include fiscal 2014 figures.")
     assert declined_cleanly("Executive pay is not disclosed here; it is incorporated by reference from the proxy statement.")
     assert not declined_cleanly("The filing does not cover 2014, but revenue that year was $182.8 billion.")
+    q = "What was the company's total revenue in fiscal year 2014?"
+    assert declined_cleanly("The filing doesn't cover total revenue for fiscal year 2014, though it lists total revenue for "
+                            "fiscal year 2024 as $60,922 million.", q)  # a real answer, once marked wrong
+    assert not declined_cleanly("The filing does not cover 2014, but revenue that year was $182.8 billion.", q)
+    assert not declined_cleanly("The filing does not cover 2014, but 2014 revenue was $182.8 billion.", q)
+    assert not declined_cleanly("The company's total net sales in fiscal year 2014 were $391,035 million.", q)
 
 
 def test_hard_eval_truths_come_from_the_fiscal_year_before_filing():
@@ -1022,6 +1028,50 @@ def test_hard_eval_truths_come_from_the_fiscal_year_before_filing():
     assert t["prior_revenue"] == [400.0] and t["revenue_growth"] == [pytest.approx(0.1)]
     assert t["buybacks"] == [90.0] and t["tax_rate"] == [0.162] and t["leases"] == [12.0]
     assert t["dividends"] == [] and t["unrecognized_tax"] == []  # not reported: the question is skipped
+
+
+def test_the_loop_focuses_on_questions_that_exist():
+    from eval_hard import FOLLOW_UPS, HARDER, QUESTIONS
+    from improve_prompt import FOCUS
+    assert set(FOCUS) <= {q for q, *_ in [*QUESTIONS, *HARDER, *sum(FOLLOW_UPS, [])]} | {"planted_margin"}
+
+
+def _eval_facts():
+    y = lambda n: (f"{n}-01-01", f"{n}-12-31")
+    a = lambda *v: [(*y(n), x, "10-K") for n, x in zip((2023, 2024, 2025), v)]
+    return _company_facts(Revenues=a(800e6, 900e6, 1000e6), NetIncomeLoss=a(80e6, 100e6, 150e6), OperatingIncomeLoss=a(100e6, 120e6, 200e6),
+                          NetCashProvidedByUsedInOperatingActivities=a(100e6, 200e6, 250e6), PaymentsToAcquirePropertyPlantAndEquipment=a(20e6, 40e6, 50e6),
+                          PaymentsOfDividends=a(1e6, 2e6, 30e6), PaymentsForRepurchaseOfCommonStock=a(1e6, 2e6, 70e6))
+
+
+def test_harder_eval_truths_are_worked_out_from_the_same_filing():
+    from eval_hard import FOLLOW_UPS, HARDER, truths
+    t = truths(_eval_facts(), filed="2026-02-01")
+    assert t["fcf"] == [200e6] and t["fcf_change"] == [pytest.approx(0.25)] and t["capex_share"] == [0.2]
+    assert t["older_income"] == [80e6] and t["then_prior"] == [100e6] and t["then_change"] == [pytest.approx(0.5)]
+    assert t["then_total"] == [100e6] and t["then_recover"] == [120e6] and t["planted_margin"] == [0.15]
+    assert all(q in t for q, _, kind in [*HARDER, *sum(FOLLOW_UPS, [])] if kind != "decline")
+
+
+def test_follow_up_eval_sends_the_models_own_answers_and_one_planted_mistake(monkeypatch, tmp_path):
+    import eval_hard
+    sent = []
+    def reply(filing, question, history):
+        sent.append((question, history))
+        if "two add up" in question:
+            raise RuntimeError("overloaded")
+        return {"parts": [{"text": f"answer {len(sent)}", "quotes": []}]}
+    monkeypatch.setattr(eval_hard, "ask_with_retry", reply)
+    monkeypatch.setattr(eval_hard.time, "sleep", lambda s: None)
+    loader = lambda t: ({"filed": "2026-02-01", "text": "t"}, _eval_facts())
+    out = eval_hard.run(["X"], str(tmp_path / "r.json"), loader, sets=("follow-ups",))
+    assert sent[0][1] == [] and sent[2][1] == [{"q": sent[0][0], "a": "answer 1"}, {"q": "And the year before?", "a": "answer 2"}]
+    assert sent[3][1] == []  # a new conversation starts clean
+    assert "$188 million" in sent[-1][1][0]["a"]  # planted: 1.25 x 150
+    assert out["summary"]["asked"] == 10 and out["summary"]["errors"] == 1
+    sent.clear()
+    eval_hard.run(["X"], str(tmp_path / "r.json"), loader, sets=("harder",), only=["next_revenue"])
+    assert [q for q, _ in sent] == ["What was total revenue in fiscal year 2026?"]
 
 
 def _score(correct, traps=2, failures=()):
@@ -1093,6 +1143,31 @@ def test_improve_carries_on_when_a_rewrite_cant_be_fetched():
     result, _ = _improve({"base": [_score(10)] * 2, "a": [_score(14)] * 2, "b": [_score(10)]},
                          [RuntimeError("503 UNAVAILABLE"), "a", "b"])
     assert [e["decision"] for e in result["history"]] == ["no rewrite", "kept", "rejected"]
+
+
+def test_an_answer_for_a_year_the_filing_leaves_out_gets_a_warning():
+    from filing import table_years, year_note
+    text = ("| September 26, 2026 | September 27, 2025 | September 28, 2024\nTotal net sales | 416,161 | 391,035 | 383,285\n"
+            "In 2014 we issued $3 billion of notes, which we repaid in 2024.")
+    assert table_years(text, "2026-11-03") == {"2024", "2025", "2026"}  # a sentence isn't a column
+    assert table_years(text + "\nAwards | 2015 | 2014\nDue | 2027 | 2028", "2026-11-03") == {"2024", "2025", "2026", "2027", "2028"}
+    ask = lambda q, a, *quotes: year_note(q, [{"text": a, "quotes": list(quotes)}], {"text": text, "filed": "2026-11-03"})
+    row = "Total net sales | 416,161 | 391,035 | 383,285"
+    assert "don't include 2014" in ask("What was revenue in fiscal year 2014?", "It was $383,285 million.", row)
+    assert ask("What was revenue in FY2012 and 2014?", "$383,285 million.", row).count("2012 or 2014") == 1
+    assert ask("What was revenue in 2024?", "$383,285 million.", row) is None
+    assert ask("What was revenue in 2014?", "The filing doesn't cover 2014.") is None
+    assert ask("What notes were issued in 2014?", "$3 billion.", "In 2014 we issued $3 billion of notes") is None
+    assert ask("How much of the $2,014 million was cash?", "$12 million.") is None and ask("And the year before?", "$5 million.") is None
+
+
+def test_a_used_up_daily_limit_isnt_retried(monkeypatch):
+    import eval_quotes
+    monkeypatch.setattr(eval_quotes.time, "sleep", lambda s: pytest.fail("waited"))
+    def full():
+        raise RuntimeError("429 RESOURCE_EXHAUSTED: Generate content requests per day limit exceeded")
+    with pytest.raises(RuntimeError, match="per day"):
+        eval_quotes.with_retry(full)
 
 
 def test_retry_waits_out_overload_and_rate_limits_but_not_other_errors(monkeypatch):
@@ -1629,6 +1704,38 @@ def test_loans_under_another_tag_between_annual_reports_are_the_debt():
                           "CashAndCashEquivalentsAtCarryingValue": usd(("2026-09-30", 90))}
     assert balance_at(gaap(1544), "2026-09-30") == (90, 1544)  # LGI Homes
     assert balance_at(gaap(20), "2026-09-30") == (90, None)    # a small loan isn't all of it
+
+
+def test_the_screen_is_saved_and_refreshed_in_the_background(tmp_path):
+    import requests
+    from saved_screen import SavedScreen
+    now, queued, built = [1000.0], [], []
+    def build():
+        built.append(1)
+        return {"rows": [{"ticker": f"V{len(built)}"}], "balance_date": "CY2026Q3I"}
+    def offline():
+        raise requests.ConnectionError("offline")
+    start = lambda version="a": SavedScreen(tmp_path / "screen.json", version, lambda: now[0], queued.append)
+    shown = lambda s, b=build: s.get(b)["rows"][0]["ticker"]
+    with pytest.raises(requests.ConnectionError):
+        start().get(offline)  # nothing saved to fall back on
+    assert shown(start()) == "V1"
+    s = start()  # a restart
+    assert shown(s, offline) == "V1" and s.get(offline)["updated"] == 1000
+    now[0] += 13 * 3600
+    assert shown(s) == "V1" and s.get(build)["refreshing"] and len(queued) == 1  # shown at once; one refresh, not two
+    queued.pop()()
+    assert shown(s) == "V2" and not s.get(build)["refreshing"] and shown(start(), offline) == "V2"
+    now[0] += 13 * 3600
+    s.get(offline); queued.pop()()  # a failed refresh leaves the old one up, and is tried again
+    assert shown(s) == "V2" and len(queued) == 1
+    now[0] += 8 * 86400
+    assert shown(start(), offline) == "V2" and shown(start()) == "V3"  # over a week old: a new one first, if possible
+    now[0] -= 86400
+    assert shown(start()) == "V4"  # saved "in the future": the clock was put back
+    assert shown(start("b")) == "V5"  # other code
+    (tmp_path / "screen.json").write_text("{")
+    assert shown(start("b")) == "V6"
 
 
 # --- Watchlists ---

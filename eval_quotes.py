@@ -54,7 +54,7 @@ def truth_for(facts: dict, metric: str, filed: str) -> tuple[str, float] | None:
 def with_retry(call):
     """Waits a minute and tries again when the service is busy. A used-up limit (429) gets 3 tries: a filing bigger
     than the per-minute token limit (JPMorgan's 10-K is ~300K tokens against Gemini's free 250K) can never succeed,
-    so retrying longer is pointless. An overload (503) passes, so it gets 5."""
+    so retrying longer is pointless. An overload (503) passes, so it gets 5. A used-up daily limit fails at once: it lasts for hours."""
     for attempt in range(1, 6):
         try:
             return call()
@@ -62,14 +62,14 @@ def with_retry(call):
             text = str(e).lower()
             overloaded = "503" in text or "unavailable" in text or "overloaded" in text
             limited = "429" in text or "rate" in text
-            if attempt >= (5 if overloaded else 3 if limited else 1):
+            if "per day" in text or "perday" in text or attempt >= (5 if overloaded else 3 if limited else 1):
                 raise
             print(f"  {'overloaded' if overloaded else 'rate limited'}, waiting 60 s", flush=True)
             time.sleep(60)
 
 
-def ask_with_retry(filing: dict, question: str) -> dict:
-    return with_retry(lambda: ask(filing, question))
+def ask_with_retry(filing: dict, question: str, history: list[dict] = ()) -> dict:
+    return with_retry(lambda: ask(filing, question, history=history))
 
 
 def summarise(rows: list[dict]) -> dict:

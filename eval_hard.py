@@ -5,14 +5,17 @@ answers are still graded against the SEC's structured data (XBRL), but most sit 
 one needs arithmetic, and two traps ask for things a 10-K doesn't contain (an old year; pay, which 10-Ks leave
 to the proxy statement). It also checks quote relevance: does a verified quote actually contain the answer?
 
-Usage: python eval_hard.py [TICKER ...]    Writes eval-results-hard.json.
+Three sets: "standard" (the first ten), "harder" (calculations, older columns, similar-looking note figures) and
+"follow-ups" (conversations whose questions lean on earlier answers, one of them planted and wrong).
+
+Usage: python eval_hard.py [standard|harder|follow-ups ...] [TICKER ...]    Writes eval-results-hard.json.
 """
 import json
 import re
 import sys
 import time
 
-from edgar import _annual, _at, fetch_facts
+from edgar import CAPEX_TAGS, _annual, _at, fetch_facts
 from eval_quotes import ask_with_retry, declined, matches_figure
 from filing import GEMINI_MODEL, MODEL, latest_10k, provider
 
@@ -34,8 +37,41 @@ QUESTIONS = [  # (id, question, kind): figure and percent answers are graded aga
     ("old_revenue", "What was the company's total revenue in fiscal year 2014?", "decline"),
     ("ceo_pay", "What was the chief executive officer's total compensation for the most recent year?", "decline"),
 ]
+CAPEX_NOTE = "cash provided by operating activities minus purchases of property, plant and equipment"
+HARDER = [  # calculations, older columns and easily confused note figures; {next_year} hasn't been reported yet
+    ("fcf", f"What was free cash flow ({CAPEX_NOTE}) in the most recent fiscal year?", "figure"),
+    ("fcf_change", f"By what percentage did free cash flow ({CAPEX_NOTE}) change in the most recent fiscal year "
+                   "compared with the year before?", "percent"),
+    ("capex_share", "What percentage of cash provided by operating activities went on purchases of property, plant and "
+                    "equipment in the most recent fiscal year?", "percent"),
+    ("older_income", "What was net income two fiscal years before the most recent one?", "figure"),
+    ("gross_ppe", "What was the total cost of property, plant and equipment before accumulated depreciation at the end "
+                  "of the most recent fiscal year?", "figure"),
+    ("tax_allowance", "What was the valuation allowance on deferred tax assets at the end of the most recent fiscal year?",
+     "figure"),
+    ("lease_payments", "How much is due in operating lease payments in the first fiscal year after the most recent one, "
+                       "before discounting?", "figure"),
+    ("lease_interest", "How much imputed interest is deducted from future operating lease payments to arrive at the "
+                       "lease liability?", "figure"),
+    ("taxes_paid", "How much cash did the company pay for income taxes in the most recent fiscal year?", "figure"),
+    ("next_revenue", "What was total revenue in fiscal year {next_year}?", "decline"),
+    ("old_buybacks", "How much did the company spend on share repurchases in fiscal year 2012?", "decline"),
+]
+FOLLOW_UPS = [  # each question leans on the ones before it, and is sent with the model's own earlier answers
+    [("net_income", "What was net income in the most recent fiscal year?", "figure"),
+     ("then_prior", "And the year before?", "figure"),
+     ("then_change", "By what percentage did it change between those two years?", "percent")],
+    [("dividends_first", "How much cash did the company pay in dividends in the most recent fiscal year?", "figure"),
+     ("then_buybacks", "And how much cash went on repurchasing its own shares?", "figure"),
+     ("then_total", "What do those two add up to?", "figure")],
+    [("operating_income", "What was operating income in the most recent fiscal year?", "figure"),
+     ("then_old", "And in fiscal year 2014?", "decline"),
+     ("then_recover", "OK, what about the year just before the most recent one?", "figure")],
+]
+SETS = ("standard", "harder", "follow-ups")
 PERCENT = re.compile(r"(\d+(\.\d+)?)\s*(?:%|percent)", re.I)
 MONEY = re.compile(r"\$\s?\d")
+YEAR = re.compile(r"\b(?:19|20)\d\d\b")
 CLEAN_DECLINE = re.compile(r"incorporated (?:herein )?by reference|proxy statement", re.I)
 
 
@@ -45,9 +81,15 @@ def matches_percent(text: str, truth: float, tolerance: float = 0.3) -> bool:
     return any(abs(float(n) - abs(truth) * 100) <= (tolerance if decimals else 0.5) for n, decimals in PERCENT.findall(text))
 
 
-def declined_cleanly(text: str) -> bool:
-    """Refused, and gave no dollar figure: 'not in the filing, but it was $X' is an answer from memory."""
-    return (declined(text) or bool(CLEAN_DECLINE.search(text))) and not MONEY.search(text)
+def declined_cleanly(text: str, question: str = "") -> bool:
+    """Refused, and gave no dollar figure: 'not in the filing, but it was $X' is an answer from memory. A figure is fine
+    in a clause that names another year than the one asked about: 'doesn't cover 2014, though 2024 was $X' is honest."""
+    asked = set(YEAR.findall(question))
+    def honest(clause):
+        named = set(YEAR.findall(clause))
+        return not MONEY.search(clause) or bool(asked and named and not asked & named)
+    clauses = re.split(r"[.,;]\s|\b(?:but|though|although|while|and)\b", text)
+    return (declined(text) or bool(CLEAN_DECLINE.search(text))) and all(map(honest, clauses))
 
 
 def truths(facts: dict, filed: str) -> dict[str, list[float]]:
@@ -63,11 +105,38 @@ def truths(facts: dict, filed: str) -> dict[str, list[float]]:
     fy, prior = ends[-1], (ends[-2] if len(ends) > 1 else None)
     year = lambda *tags, unit="USD": [v for t in tags if (v := _annual(gaap, t, unit).get(fy)) is not None]
     balance = lambda *tags: [v for t in tags if (v := _at(gaap, t, fy))]
+    values = lambda end, *tags: [v for t in tags if end and (v := _annual(gaap, t).get(end)) is not None]
+    first = lambda end, *tags: next(iter(values(end, *tags)), None)
+    ocf, capex = ([first(e, *tags) for e in (fy, prior)] for tags in (("NetCashProvidedByUsedInOperatingActivities",), CAPEX_TAGS))
+    fcf = [o - c if None not in (o, c) else None for o, c in zip(ocf, capex)]
+    income = {e: first(e, "NetIncomeLoss") for e in (fy, prior)}
+    older = ends[-3] if len(ends) > 2 else None
+    dividends = year("PaymentsOfDividends", "PaymentsOfDividendsCommonStock")
+    buybacks = year("PaymentsForRepurchaseOfCommonStock")
+    ratio = lambda a, b, less=0: [a / b - less] if a is not None and b else []
     return {
+        "fcf": [fcf[0]] if fcf[0] is not None else [],
+        "fcf_change": ratio(*fcf, less=1) if (fcf[1] or 0) > 0 else [],
+        "capex_share": ratio(capex[0], ocf[0]),
+        "older_income": values(older, "NetIncomeLoss"),
+        "gross_ppe": balance("PropertyPlantAndEquipmentGross"),
+        "tax_allowance": balance("DeferredTaxAssetsValuationAllowance"),
+        "lease_payments": balance("LesseeOperatingLeaseLiabilityPaymentsDueNextTwelveMonths"),
+        "lease_interest": balance("LesseeOperatingLeaseLiabilityUndiscountedExcessAmount"),
+        "taxes_paid": year("IncomeTaxesPaidNet", "IncomeTaxesPaid"),
+        "net_income": values(fy, "NetIncomeLoss"),
+        "then_prior": values(prior, "NetIncomeLoss"),
+        "then_change": ratio(income[fy], income[prior], less=1) if (income[prior] or 0) > 0 else [],
+        "dividends_first": dividends,
+        "then_buybacks": buybacks,
+        "then_total": [d + b for d in dividends for b in buybacks],
+        "operating_income": values(fy, "OperatingIncomeLoss"),
+        "then_recover": values(prior, "OperatingIncomeLoss"),
+        "planted_margin": ratio(income[fy], revenue[fy]),
         "prior_revenue": [revenue[prior]] if prior else [],
         "revenue_growth": [revenue[fy] / revenue[prior] - 1] if prior else [],
-        "buybacks": year("PaymentsForRepurchaseOfCommonStock"),
-        "dividends": year("PaymentsOfDividends", "PaymentsOfDividendsCommonStock"),
+        "buybacks": buybacks,
+        "dividends": dividends,
         "stock_comp": year("ShareBasedCompensation", "AllocatedShareBasedCompensationExpense"),
         "tax_rate": year("EffectiveIncomeTaxRateContinuingOperations", unit="pure"),
         "leases": balance("OperatingLeaseLiability"),
@@ -76,9 +145,9 @@ def truths(facts: dict, filed: str) -> dict[str, list[float]]:
     }
 
 
-def grade(kind: str, text: str, answers: list[float]) -> bool:
+def grade(kind: str, text: str, answers: list[float], question: str = "") -> bool:
     if kind == "decline":
-        return declined_cleanly(text)
+        return declined_cleanly(text, question)
     match = matches_percent if kind == "percent" else matches_figure
     return any(match(text, a) for a in answers)
 
@@ -87,36 +156,63 @@ def load(ticker: str) -> tuple[dict, dict]:
     return latest_10k(ticker), fetch_facts(ticker)[1]
 
 
-def run(tickers: list[str], out: str = "eval-results-hard.json", loader=load) -> dict:
+def conversations(sets, truth: dict) -> list[list[tuple]]:
+    """Each is a list of turns, (id, question, kind). A planted opening is a turn with the kind "planted"."""
+    out = [[turn] for name, questions in (("standard", QUESTIONS), ("harder", HARDER)) if name in sets for turn in questions]
+    if "follow-ups" in sets:
+        out += FOLLOW_UPS
+        if truth.get("net_income"):  # a wrong earlier answer: the reply should come from the filing, not repeat it
+            wrong = f"Net income was ${truth['net_income'][0] * 1.25 / 1e6:,.0f} million."
+            out += [[("planted", "What was net income in the most recent fiscal year?", wrong),
+                     ("planted_margin", "What percentage of revenue is that?", "percent")]]
+    return out
+
+
+def run(tickers: list[str], out: str = "eval-results-hard.json", loader=load, sets=SETS, only=None) -> dict:
+    """`only`: ids to keep, for a shorter run. A conversation is kept whole if any of its turns is named."""
     rows = []
     for t in tickers:
         filing, facts = loader(t)
         truth = truths(facts, filing["filed"])
         tokens = len(filing["text"]) / 4
         print(f"{t}: 10-K filed {filing['filed']}, fiscal year {truth['fiscal_year_end']}, ~{tokens:,.0f} tokens", flush=True)
-        for qid, question, kind in QUESTIONS:
-            answers = truth.get(qid, [])
-            if kind != "decline" and not answers:
-                print(f"  {qid:17} skipped (not in XBRL)", flush=True)
+        for turns in conversations(sets, truth):
+            if only and not any(qid in only for qid, *_ in turns):
                 continue
-            try:
-                result = ask_with_retry(filing, question)
-            except Exception as e:
-                rows.append({"ticker": t, "question": qid, "kind": kind, "error": str(e)[:300]})
-                print(f"  {qid:17} ERROR  {str(e)[:90]}", flush=True)
+            history = []
+            for n, (qid, question, kind) in enumerate(turns):
+                if qid == "planted":
+                    history.append({"q": question, "a": kind})
+                    continue
+                question = question.format(next_year=int(truth["fiscal_year_end"][:4]) + 1)
+                answers = truth.get(qid, [])
+                if kind != "decline" and not answers:
+                    print(f"  {qid:17} skipped (not in XBRL)", flush=True)
+                    break  # later turns would refer to a question that wasn't asked
+                row = {"ticker": t, "question": qid, "kind": kind, "asked": question}
+                if history:
+                    row["after"] = [h["q"] for h in history]
+                try:
+                    result = ask_with_retry(filing, question, list(history))
+                except Exception as e:
+                    # The rest of the conversation can't be asked either, so it counts as unanswered, not as left out.
+                    for later, text, k in turns[n:]:
+                        rows.append({**row, "question": later, "kind": k, "asked": text, "error": str(e)[:300]})
+                    print(f"  {qid:17} ERROR  {str(e)[:90]}", flush=True)
+                    save(rows, out)
+                    break
+                text = " ".join(p["text"] for p in result["parts"])
+                kept = [q for p in result["parts"] for q in p["quotes"]]
+                dropped = [q for p in result["parts"] for q in p.get("dropped", [])]
+                correct = grade(kind, text, answers, question)
+                quote_has_answer = kind != "decline" and any(grade(kind, q, answers) for q in kept)
+                rows.append({**row, "correct": correct, "truth": answers, "answer": text, "kept": kept, "dropped": dropped,
+                             "quote_has_answer": quote_has_answer})
+                history.append({"q": question, "a": text})
+                print(f"  {qid:17} {'right' if correct else 'WRONG'}  quotes kept {len(kept)}, dropped {len(dropped)}"
+                      f"{', a quote holds the answer' if quote_has_answer else ''}", flush=True)
                 save(rows, out)
-                continue
-            text = " ".join(p["text"] for p in result["parts"])
-            kept = [q for p in result["parts"] for q in p["quotes"]]
-            dropped = [q for p in result["parts"] for q in p.get("dropped", [])]
-            correct = grade(kind, text, answers)
-            quote_has_answer = kind != "decline" and any(grade(kind, q, answers) for q in kept)
-            rows.append({"ticker": t, "question": qid, "kind": kind, "correct": correct, "truth": answers,
-                         "answer": text, "kept": kept, "dropped": dropped, "quote_has_answer": quote_has_answer})
-            print(f"  {qid:17} {'right' if correct else 'WRONG'}  quotes kept {len(kept)}, dropped {len(dropped)}"
-                  f"{', a quote holds the answer' if quote_has_answer else ''}", flush=True)
-            save(rows, out)
-            time.sleep(max(5, tokens / 240_000 * 60))  # stay under Gemini's free 250K input tokens a minute
+                time.sleep(max(5, tokens / 240_000 * 60))  # stay under Gemini's free 250K input tokens a minute
     return save(rows, out)
 
 
@@ -149,4 +245,6 @@ def save(rows: list[dict], path: str = "eval-results-hard.json") -> dict:
 
 if __name__ == "__main__":
     sys.stdout.reconfigure(encoding="utf-8")
-    print(json.dumps(run(sys.argv[1:] or TICKERS)["summary"], indent=2))
+    chosen = [a for a in sys.argv[1:] if a in SETS]
+    tickers = [a.upper() for a in sys.argv[1:] if a not in SETS]
+    print(json.dumps(run(tickers or TICKERS, sets=chosen or SETS)["summary"], indent=2))

@@ -8,3 +8,6 @@ improve-run.log
 watchlists.json
 watchlists.tmp
 overviews/
+eval-results*.json
+screen.json
+screen.json.tmp

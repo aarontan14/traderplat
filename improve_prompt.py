@@ -2,7 +2,7 @@
 
 Each round, a model reads the current best prompt and the questions it got wrong, and writes a new prompt. The
 hard eval scores it on the training companies. It's kept only if it gets at least MIN_GAIN more answers right
-and declines no fewer trap questions, twice: the same prompt has scored 24 and 26 of 30 on different runs, so one
+and declines no fewer trap questions, twice: the same prompt has scored 26 and 28 of 30 on different runs, so one
 good run proves little. For the same reason the starting prompt is scored twice and its better run is the one to beat. At the end, the winner and the starting prompt are both scored once on
 companies the loop never saw; prompts/filing_system.txt is rewritten only if the winner is no worse there.
 
@@ -10,7 +10,8 @@ Guardrails, so it can run unattended: it changes nothing but that one text file,
 providers, and throws out any prompt that names a training company or contains a long number (an answer
 copied from the failures).
 
-Usage: python improve_prompt.py [ROUNDS]    Log: improve-log.jsonl; summary: improve-report.md.
+Usage: python improve_prompt.py [ROUNDS]
+       python improve_prompt.py --check FILE   only the held-out check, for a prompt a cut-short run had kept. Log: improve-log.jsonl; summary: improve-report.md.
 """
 import difflib
 import json
@@ -24,6 +25,10 @@ from eval_quotes import with_retry
 
 TRAIN = ["AAPL", "KO", "NVDA"]
 TEST = ["COST", "MSFT"]  # held out: never scored during the search
+# Scored each round: every question the starting prompt has ever got wrong, and three it gets right that a bolder prompt
+# might lose. The rest it always gets right, so asking them costs an hour a run and shows nothing. The held-out check asks all.
+FOCUS = ("buybacks", "leases", "stock_comp", "old_revenue", "ceo_pay", "fcf", "fcf_change", "capex_share", "next_revenue",
+         "then_change", "then_old", "planted_margin")
 MIN_GAIN = 2  # answers vary run to run; a one-question gain is often noise
 PROMPT_FILE = Path(__file__).parent / "prompts" / "filing_system.txt"
 PROPOSER = """You improve the instructions a model follows when answering questions about one company's 10-K,
@@ -85,15 +90,19 @@ def improve(baseline: str, score, propose, iterations: int, write, log, forbidde
         log(entry)
     result = {"baseline": baseline, "best": best, "train": best_score, "history": history, "adopted": False}
     if best != baseline:
-        base_test, best_test = score(baseline, "test"), score(best, "test")
-        result |= {"test_baseline": base_test, "test_best": best_test}
-        complete = not (base_test.get("errors") or best_test.get("errors"))
-        if complete and best_test["correct"] >= base_test["correct"] and best_test["traps"] >= base_test["traps"]:
-            write(best)
-            result["adopted"] = True
-        log({"round": "held-out", "baseline": base_test["correct"], "best": best_test["correct"],
-             "adopted": result["adopted"]})
+        result |= held_out(baseline, best, score, write, log)
     return result
+
+
+def held_out(baseline: str, best: str, score, write, log) -> dict:
+    """Scores both prompts on the companies the loop never saw, and adopts `best` if it's no worse there."""
+    base_test, best_test = score(baseline, "test"), score(best, "test")
+    complete = not (base_test.get("errors") or best_test.get("errors"))
+    adopted = complete and best_test["correct"] >= base_test["correct"] and best_test["traps"] >= base_test["traps"]
+    if adopted:
+        write(best)
+    log({"round": "held-out", "baseline": base_test["correct"], "best": best_test["correct"], "adopted": adopted})
+    return {"test_baseline": base_test, "test_best": best_test, "adopted": adopted}
 
 
 _loaded: dict[str, tuple] = {}
@@ -114,14 +123,13 @@ def score(prompt: str, split: str) -> dict:
     filing.SYSTEM = prompt  # read at call time by both providers
     Path("improve-runs").mkdir(exist_ok=True)
     rows = eval_hard.run(TRAIN if split == "train" else TEST, out=f"improve-runs/{_runs:02d}-{split}.json",
-                         loader=_cached)["rows"]
+                         loader=_cached, only=FOCUS if split == "train" else None)["rows"]
     done = [r for r in rows if "error" not in r]
-    text = {q: question for q, question, _ in eval_hard.QUESTIONS}
     return {
         "correct": sum(r["correct"] for r in done),
         "traps": sum(r["correct"] for r in done if r["kind"] == "decline"),
         "total": len(done), "errors": len(rows) - len(done),
-        "failures": [{"question": text[r["question"]], "expected": r["truth"] if r["kind"] != "decline"
+        "failures": [{"question": " / then: ".join([*r.get("after", []), r["asked"]]), "expected": r["truth"] if r["kind"] != "decline"
                       else "decline: the filing doesn't contain this", "answer": r["answer"][:500]}
                      for r in done if not r["correct"]],
     }
@@ -164,8 +172,16 @@ if __name__ == "__main__":
     names = TRAIN + [eval_hard.load(t)[0]["name"].split()[0] for t in TRAIN]  # e.g. "Apple", "COCA"
     log_file = open("improve-log.jsonl", "a", encoding="utf-8")
     log = lambda e: (log_file.write(json.dumps(e) + "\n"), log_file.flush())
+    write = lambda p: PROMPT_FILE.write_text(p + "\n", encoding="utf-8")
+    if sys.argv[1:2] == ["--check"]:
+        candidate = Path(sys.argv[2]).read_text(encoding="utf-8").strip()
+        if leaks(candidate, names):
+            sys.exit("That prompt names a training company or contains a long number.")
+        r = held_out(PROMPT_FILE.read_text(encoding="utf-8").strip(), candidate, score, write, log)
+        for name in ("test_baseline", "test_best"):
+            print(name, {k: v for k, v in r[name].items() if k != "failures"})
+        sys.exit("Adopted: prompts/filing_system.txt rewritten." if r["adopted"] else "Not adopted.")
     result = improve(PROMPT_FILE.read_text(encoding="utf-8").strip(), score, propose,
-                     iterations=int(sys.argv[1]) if len(sys.argv) > 1 else 4,
-                     write=lambda p: PROMPT_FILE.write_text(p + "\n", encoding="utf-8"), log=log, forbidden=names)
+                     iterations=int(sys.argv[1]) if len(sys.argv) > 1 else 4, write=write, log=log, forbidden=names)
     Path("improve-report.md").write_text(report(result), encoding="utf-8")
     print(report(result))

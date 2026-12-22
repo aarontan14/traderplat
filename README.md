@@ -41,7 +41,15 @@ Mostly, and the exceptions are the interesting part. Answers are graded automati
 - **Similar figures get mixed up.** For NVIDIA it gave long-term lease liabilities instead of the total, and share repurchases as described in the text instead of the cash paid.
 - **The grader can be wrong too.** NVIDIA's 10-K says revenue was "Up 65%". The model said so and was marked wrong, because the exact figure is 65.47%. The grader now accepts correct rounding.
 
+**New questions: 91 out of 104, with two clear weak spots.** Because the first ten questions had become too easy, `eval_hard.py` now adds calculations, older columns, similar-looking note figures and follow-up conversations. One run on five companies (Gemini 3.5 Flash-Lite, December 2026) got every note figure and plain follow-up right. Of the 13 misses:
+
+- **Nine were refusals to calculate.** It found both cash flow figures, then said the filing "doesn't cover" the difference between them or the percentage change. The prompt tells it to use only the filing, and it takes that too literally.
+- **Four gave 2024's figure for 2014.** Asked for a year the filing leaves out, it relabelled the closest-looking column.
+- **It didn't repeat a planted mistake.** Given a wrong earlier answer for net income, it never used the wrong figure, though it also declined to work out the margin.
+
 **A loop that improves the prompt, and distrusts its own results.** `improve_prompt.py` has the model rewrite its instructions from its mistakes, then scores each rewrite. The two-point spread above is as large as many real gains, so a rewrite must win by two points in two separate runs without falling for more traps. The winner is then tested on Costco and Microsoft, which the loop never trains on, and is dropped if it does worse there. It runs unattended, so it can change only the prompt file, never commits, runs only on Gemini, and rejects any rewrite that names a training company or contains a long number.
+
+**A warning for the mistake no prompt has fixed.** The model still gives 2024's figure for 2014, with a genuine quote beside it. So the app checks: if a question names a year outside the filing's yearly figures, and the answer gives figures but no quote mentions that year, the page says to check the year. Replayed over 587 saved answers from five companies, it flagged all 31 wrong-year answers and none of the others. Those answers cover only a few missing years, so other questions may do less well.
 
 **Its first full run kept nothing.** On the same 30 questions the starting prompt scored 26 and 28 (after the grading fix), and four rewrites scored 27, 27, 26 and 28, so none could be told apart from luck. With the better run at 28, only a perfect score would have won, so these questions are now too few to show a small gain. One mistake survived every prompt: Apple's 2014 revenue, where the model gives the 2024 figure. It declined the other five of the six traps in both starting runs.
 
@@ -113,7 +121,7 @@ So a Finnhub date one day before the pattern is treated as a projection: the est
 
 ### A whole-market screen in about 260 requests
 
-The SEC's "frames" endpoint returns one figure, such as revenue for calendar 2025, for every filer at once. About 160 of those calls (each metric's alternative tags, for four years and two balance-sheet dates), plus about 100 lookups to check doubtful profits, give the screen about 4,600 companies in roughly 30 seconds, within the SEC's limit of 10 a second, and the server keeps the result for 12 hours. The browser does the filtering, so changing a filter is instant. There's no free bulk price feed, so prices are fetched only for the 50 rows on screen.
+The SEC's "frames" endpoint returns one figure, such as revenue for calendar 2025, for every filer at once. About 160 of those calls (each metric's alternative tags, for four years and two balance-sheet dates), plus about 100 lookups to check doubtful profits, give the screen about 4,600 companies in roughly 30 seconds, within the SEC's limit of 10 a second, and the result is saved in `screen.json` (not in Git), so a restart shows it at once. After 12 hours it's still shown while a new one is built in the background. A change to the code that works out the figures discards it. The browser does the filtering, so changing a filter is instant. There's no free bulk price feed, so prices are fetched only for the 50 rows on screen.
 
 ### Checking the numbers against each other
 
@@ -172,7 +180,7 @@ Watchlists live in `watchlists.json` beside the app, not in the browser. They su
 - Prices come from an unofficial Yahoo Finance endpoint, which can change without notice.
 - Insider trades cover shares, not options, and leave out amended filings (4/A), so a corrected trade shows as first filed. A company with more than 100 Form 4s in 180 days shows the latest 100, and the page says so.
 - The theme list is fixed, in `themes.json`.
-- A filing chat remembers its last six questions, until you change company or reload the page. The accuracy tests cover first questions only.
+- A filing chat remembers its last six questions, until you change company or reload the page.
 - Every question sends the whole filing again. Gemini's free tier takes 250,000 tokens a minute, so after a long filing the next question can wait up to a minute; the page counts down and retries by itself.
 
 ## Layout
@@ -183,6 +191,7 @@ Watchlists live in `watchlists.json` beside the app, not in the browser. They su
 | `edgar.py` | SEC EDGAR: ticker lookup, financial facts, filing lists, cash and debt |
 | `stock.py` | Quarterly, trailing and annual series, and the ratio summary |
 | `screener.py` | Whole-market screen from SEC frames |
+| `saved_screen.py` | The screen saved to disk and refreshed in the background |
 | `insiders.py` | Insider purchases and sales from Form 4 filings |
 | `overviews.py` | AI overviews saved to disk |
 | `watchlist.py` | Saved watchlists: checks and the `watchlists.json` file |
