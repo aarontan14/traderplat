@@ -76,7 +76,7 @@ const COLS = [  // key, label, format; P/E and FCF yield need a price, so only t
   ["market_cap", "Market cap", v => money(v)], ["pe", "P/E", v => v == null ? "—" : v <= 0 ? "loss" : v.toFixed(1) + "×"],
   ["fcf_yield", "FCF yield", v => pct(v)],
 ];
-const TOP = 50;
+const TOP = 50, NEEDS_PRICE = new Set(["market_cap", "pe", "fcf_yield"]), waiting = new Set();  // waiting: price requested
 let all = [], sort = { key: "revenue", dir: -1 };
 const prices = {};  // ticker -> {price, splits} or null, fetched once per page load
 const esc = s => s.replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
@@ -116,6 +116,8 @@ function render() {
   document.getElementById("rows").innerHTML = rows.slice(0, TOP).map(r => "<tr>" + COLS.map(([k, , f]) => {
     if (k === "ticker") return `<td><a href="/stock?ticker=${encodeURIComponent(r.ticker)}"><b>${esc(r.ticker)}</b></a> ` +
       `<span class="name" title="${esc(r.name)}">${esc(r.name)}</span></td>`;
+    if (NEEDS_PRICE.has(k) && r.shares && (!(r.ticker in prices) || waiting.has(r.ticker)))
+      return `<td class="muted" title="Getting the price">…</td>`;
     const neg = typeof r[k] === "number" && r[k] < 0 && k !== "year";
     return `<td${neg ? ' class="down"' : ""}>${f(r[k])}</td>`;
   }).join("") + "</tr>").join("");
@@ -127,9 +129,12 @@ function fetchPrices(tickers) {  // waits for typing to stop, then asks only for
   clearTimeout(timer);
   if (!tickers.length) return;
   timer = setTimeout(async () => {
-    tickers.forEach(t => prices[t] = null);
-    const r = await fetch("/api/prices?tickers=" + encodeURIComponent(tickers.join(",")));
-    if (r.ok) Object.assign(prices, await r.json());
+    tickers.forEach(t => { prices[t] = null; waiting.add(t); });
+    try {
+      const r = await fetch("/api/prices?tickers=" + encodeURIComponent(tickers.join(",")));
+      if (r.ok) Object.assign(prices, await r.json());
+    } catch { /* no price: those cells show a dash */ }
+    tickers.forEach(t => waiting.delete(t));
     render();
   }, 700);
 }
