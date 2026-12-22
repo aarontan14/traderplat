@@ -471,22 +471,127 @@ def test_brief_splits_the_answer_into_sections_and_keeps_each_quote_with_its_sec
     assert b["provider"] == "claude"
 
 
-def test_api_brief_writes_once_per_ticker_and_explains_missing_credentials():
+def _brief_setup(tmp_path, filed="2026-11-03"):
+    """A server with nothing in memory and a company whose latest 10-K was filed on `filed`."""
     import server
-    server._filings.clear(); server._briefs.clear()
-    fetch = lambda t: {"name": "Test Co", "filed": "2026-11-03", "url": "u", "text": "t"}
-    written = []
-    write = lambda f: written.append(f["name"]) or {"overview": [{"text": "An ad business.", "quotes": []}],
-                                                    "bull": [], "bear": []}
-    status, body = server.handle_brief("ticker=tst", fetch, write)
-    assert status == 200 and body["overview"][0]["text"] == "An ad business." and body["filed"] == "2026-11-03"
-    server.handle_brief("ticker=TST", fetch, write)
-    assert written == ["Test Co"]
+    server._filings.clear(); server._briefs.clear(); server._submissions.clear()
+    recent = {"form": ["10-K"], "filingDate": [filed], "accessionNumber": [filed], "primaryDocument": ["k.htm"]}
+    subs = lambda t: ("Test Co", 7, recent)
+    fetch = lambda t: {**server.find_10k("Test Co", 7, recent), "text": "t"}
+    return lambda write, ticker="tst", version="v1", subs=subs, fetch=fetch: server.handle_brief(
+        f"ticker={ticker}", fetch, write, subs, lambda: version, tmp_path)
 
-    def no_creds(f):
-        raise TypeError("Could not resolve authentication method.")
-    status, body = server.handle_brief("ticker=new", fetch, no_creds)
+
+def _brief_writer(log, text="An ad business.", bear="Risk."):
+    part = lambda t: [{"text": t, "quotes": []}] if t else []
+    return lambda f: log.append(f["filed"]) or {"overview": part(text), "bull": part("Growth."), "bear": part(bear),
+                                                "provider": "gemini"}
+
+
+def _no_credentials(f):
+    raise TypeError("Could not resolve authentication method.")
+
+
+def test_api_brief_writes_once_per_ticker_and_explains_missing_credentials(tmp_path):
+    import server
+    log, get = [], _brief_setup(tmp_path)
+    status, body = get(_brief_writer(log))
+    assert status == 200 and body["overview"][0]["text"] == "An ad business." and body["filed"] == "2026-11-03"
+    get(_brief_writer(log), ticker="TST")
+    assert log == ["2026-11-03"]
+    status, body = get(_no_credentials, ticker="new")
     assert status == 503 and "ANTHROPIC_API_KEY" in body["error"] and "NEW" not in server._briefs
+
+
+def test_saved_brief_survives_a_restart_without_downloading_the_10k(tmp_path):
+    log, get = [], _brief_setup(tmp_path)
+    first = get(_brief_writer(log))[1]
+
+    def no_download(t):
+        raise AssertionError("the 10-K was downloaded")
+    assert _brief_setup(tmp_path)(_no_credentials, fetch=no_download) == (200, first) and "note" not in first
+    assert not list(tmp_path.glob("*.tmp"))
+
+
+def test_brief_is_rewritten_for_a_new_10k_or_a_new_model_or_prompt(tmp_path):
+    log = []
+    _brief_setup(tmp_path)(_brief_writer(log))
+    _brief_setup(tmp_path)(_brief_writer(log), version="v2")
+    status, body = _brief_setup(tmp_path, filed="2027-11-03")(_brief_writer(log), version="v2")
+    assert log == ["2026-11-03", "2026-11-03", "2027-11-03"] and body["filed"] == "2027-11-03"
+
+
+def test_new_10k_replaces_the_filing_text_already_in_memory(tmp_path):
+    import server
+    log, get = [], _brief_setup(tmp_path, filed="2027-11-03")
+    server._filings["TST"] = {"name": "Test Co", "filed": "2026-11-03", "url": "old", "text": "t"}
+    assert get(_brief_writer(log))[1]["filed"] == "2027-11-03"
+
+
+def test_saved_brief_is_shown_with_a_note_when_a_new_one_cant_be_written(tmp_path):
+    _brief_setup(tmp_path)(_brief_writer([]))
+    status, body = _brief_setup(tmp_path, filed="2027-11-03")(_no_credentials)
+    assert status == 200 and body["filed"] == "2026-11-03" and "No AI API key" in body["note"]
+
+    def down(t):
+        raise requests.ConnectionError("down")
+    status, body = _brief_setup(tmp_path)(_no_credentials, subs=down)
+    assert status == 200 and "SEC EDGAR" in body["note"]
+    log = []  # the note isn't saved, and the next visit tries again
+    assert "note" not in _brief_setup(tmp_path, filed="2027-11-03")(_brief_writer(log))[1] and log == ["2027-11-03"]
+
+
+def test_ai_timeout_or_garbled_answer_is_a_readable_error_and_keeps_the_saved_brief(tmp_path):
+    import json
+    import httpx2
+
+    def fail(e):
+        def write(f):
+            raise e
+        return write
+    for e in (httpx2.ReadTimeout("slow"), json.JSONDecodeError("bad", "", 0)):
+        status, body = _brief_setup(tmp_path / "none")(fail(e))
+        assert status == 502 and "AI" in body["error"]
+    _brief_setup(tmp_path)(_brief_writer([]))
+    status, body = _brief_setup(tmp_path)(fail(httpx2.ReadTimeout("slow")), version="v2")
+    assert status == 200 and "AI" in body["note"]
+
+
+def test_brief_with_a_missing_section_isnt_saved(tmp_path):
+    log = []
+    assert _brief_setup(tmp_path)(_brief_writer(log, bear=""))[0] == 200
+    _brief_setup(tmp_path)(_brief_writer(log))
+    assert len(log) == 2
+
+
+def test_damaged_brief_file_is_written_again(tmp_path):
+    import overviews
+    log = []
+    for bad in ("{half", "[]", '{"version": "v1", "body": {"url": "u"}}'):
+        (tmp_path / "10k-TST.json").write_text(bad)
+        assert _brief_setup(tmp_path)(_brief_writer(log))[0] == 200
+    assert len(log) == 3 and overviews.load("TST", tmp_path)["version"] == "v1"
+
+
+def test_brief_still_shows_when_the_disk_cant_be_written(tmp_path):
+    log, blocked = [], tmp_path / "file"
+    blocked.write_text("a file where the folder should be")
+    get = _brief_setup(blocked)
+    assert get(_brief_writer(log))[0] == 200 and get(_brief_writer(log))[0] == 200 and len(log) == 1
+
+
+def test_brief_refuses_a_ticker_that_could_leave_the_folder(tmp_path):
+    assert _brief_setup(tmp_path)(_brief_writer([]), ticker="../../x")[0] == 400
+
+
+def test_brief_version_changes_with_the_model_and_the_prompt(monkeypatch):
+    import filing
+    monkeypatch.setenv("LLM_PROVIDER", "gemini")
+    seen = {filing.brief_version()}
+    monkeypatch.setattr(filing, "GEMINI_MODEL", "other"); seen.add(filing.brief_version())
+    monkeypatch.setattr(filing, "SYSTEM", "other"); seen.add(filing.brief_version())
+    monkeypatch.setenv("LLM_PROVIDER", "claude"); seen.add(filing.brief_version())
+    assert len(seen) == 4
 
 
 def test_quote_check_keeps_only_passages_really_in_the_filing():

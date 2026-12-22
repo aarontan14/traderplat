@@ -1,4 +1,5 @@
 """Ask questions about a company's latest 10-K; the AI (Claude or Gemini) answers with quotes from the filing."""
+import hashlib
 import json
 from pathlib import Path
 import os
@@ -166,6 +167,12 @@ BRIEF_PROMPT = (
     "Use specific figures from the filing. No other headings, no lists."
 )
 SECTIONS = {"Overview": "overview", "Bull case": "bull", "Bear case": "bear"}
+
+
+def brief_version() -> str:
+    """Identifies what an overview is written with. A saved one from another model or prompt is out of date."""
+    model = GEMINI_MODEL if provider() == "gemini" else MODEL
+    return f"{model} {hashlib.sha256((SYSTEM + BRIEF_PROMPT).encode()).hexdigest()[:12]}"
 
 
 def brief(filing: dict, answer=None) -> dict:
