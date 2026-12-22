@@ -122,7 +122,8 @@ def extract_inputs(facts: dict, shares: float | None = None) -> tuple[Inputs, di
     elif diluted:
         shares, shares_note = diluted[max(diluted)], f"FY{max(diluted)[:4]} diluted average"
     else:
-        raise SystemExit("No current share count in EDGAR; pass it with --shares.")
+        raise SystemExit("No current share count in SEC data for this company: enter one under Diluted shares "
+                         "(--shares on the command line).")
 
     notes = {"fcf_year": fy, "fcf_method": method, "margins": margins, "balance_date": on,
              "shares_note": shares_note, "sbc": sbc.get(fy, 0),

@@ -5,3 +5,5 @@ __pycache__/
 eval-run.log
 improve-runs/
 improve-run.log
+watchlists.json
+watchlists.tmp

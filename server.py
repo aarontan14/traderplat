@@ -21,6 +21,8 @@ from earnings import fetch_calendar, from_calendar, next_report, report_dates, w
 from edgar import fetch_submissions
 from stock import analyse_stock, series
 from screener import fetch_screen
+import watchlist
+from insiders import insider_trades
 from concurrent.futures import ThreadPoolExecutor
 
 PAGE = Path(__file__).with_name("index.html")
@@ -170,15 +172,20 @@ def upcoming() -> tuple[dict, str]:
         return _calendar[1], _calendar[2]
 
 
+def _recent_filings(ticker: str, subs) -> tuple[str, int, dict]:
+    """Name, CIK and recent-filings table, kept an hour."""
+    if ticker not in _submissions or time.time() - _submissions[ticker][0] > 3600:
+        _submissions[ticker] = (time.time(), subs(ticker))
+    return _submissions[ticker][1]
+
+
 def handle_earnings(query: str, subs=fetch_submissions, fetch=fetch_facts, calendar=upcoming) -> tuple[int, dict]:
     """Earnings page: past results releases with what was reported, and the expected next one."""
     ticker = parse_qs(query).get("ticker", [""])[0].strip().upper()
     if not ticker:
         return 400, {"error": "Enter a ticker."}
     try:
-        if ticker not in _submissions or time.time() - _submissions[ticker][0] > 3600:
-            _submissions[ticker] = (time.time(), subs(ticker))
-        name, _, recent = _submissions[ticker][1]
+        name, _, recent = _recent_filings(ticker, subs)
         if ticker not in _cache:
             _cache[ticker] = fetch(ticker)
         reports = with_results(report_dates(recent), series(_cache[ticker][1]))
@@ -186,6 +193,20 @@ def handle_earnings(query: str, subs=fetch_submissions, fetch=fetch_facts, calen
         return 200, {"name": name, "ticker": ticker, "reports": reports[:8], "calendar_note": note,
                      "next": from_calendar(entries.get(ticker), reports, next_report(reports))}
     except (SystemExit, ValueError) as e:
+        return 400, {"error": str(e)}
+    except requests.RequestException:
+        return 502, {"error": "Couldn't reach SEC EDGAR. Try again in a minute."}
+
+
+def handle_insiders(query: str, subs=fetch_submissions) -> tuple[int, dict]:
+    """Insiders' purchases and sales over the last 180 days."""
+    ticker = parse_qs(query).get("ticker", [""])[0].strip().upper()
+    if not ticker:
+        return 400, {"error": "Enter a ticker."}
+    try:
+        name, cik, recent = _recent_filings(ticker, subs)
+        return 200, {"name": name, "ticker": ticker, **insider_trades(cik, recent, date.today())}
+    except SystemExit as e:
         return 400, {"error": str(e)}
     except requests.RequestException:
         return 502, {"error": "Couldn't reach SEC EDGAR. Try again in a minute."}
@@ -232,7 +253,43 @@ def handle_candles(query: str, daily=fetch_daily) -> tuple[int, dict]:
     return 200, {"ticker": ticker, "candles": _candles[ticker][1]}
 
 
+def handle_watchlists(path=watchlist.PATH) -> tuple[int, dict]:
+    try:
+        return 200, watchlist.load(path)
+    except ValueError as e:
+        return 500, {"error": str(e)}
+
+
+def handle_save_watchlists(body: bytes, content_type: str, path=watchlist.PATH) -> tuple[int, dict]:
+    """Replace all watchlists with the posted JSON. Only application/json is taken: any web page can send a
+    plain-text POST to localhost without asking, but for JSON the browser must ask first, and this server never
+    agrees, so other sites can't overwrite the lists."""
+    if content_type.split(";")[0].strip().lower() != "application/json":
+        return 415, {"error": "Send the watchlists as application/json."}
+    try:
+        data = json.loads(body)
+    except (ValueError, UnicodeDecodeError):
+        return 400, {"error": "That isn't valid JSON."}
+    try:
+        return 200, watchlist.save(data, path)
+    except ValueError as e:
+        return 400, {"error": str(e)}
+
+
 class Handler(BaseHTTPRequestHandler):
+    def do_POST(self):
+        url = urlparse(self.path)
+        if url.path != "/api/watchlists":
+            return self._send(404, "text/plain", b"Not found")
+        try:
+            length = int(self.headers.get("Content-Length", 0))
+        except ValueError:
+            length = -1
+        if not 0 <= length <= 64_000:  # 20 lists of 50 tickers is well under this
+            return self._send(413, "application/json", json.dumps({"error": "Too large."}).encode())
+        status, body = handle_save_watchlists(self.rfile.read(length), self.headers.get("Content-Type", ""))
+        self._send(status, "application/json", json.dumps(body).encode())
+
     def do_GET(self):
         url = urlparse(self.path)
         if url.path == "/api/dcf":
@@ -247,6 +304,9 @@ class Handler(BaseHTTPRequestHandler):
         elif url.path == "/api/earnings":
             status, body = handle_earnings(url.query)
             self._send(status, "application/json", json.dumps(body).encode())
+        elif url.path == "/api/insiders":
+            status, body = handle_insiders(url.query)
+            self._send(status, "application/json", json.dumps(body).encode())
         elif url.path == "/api/candles":
             status, body = handle_candles(url.query)
             self._send(status, "application/json", json.dumps(body).encode())
@@ -254,6 +314,9 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, "text/javascript", (PAGE.parent / "static" / "lightweight-charts.js").read_bytes())
         elif url.path == "/api/screen":
             status, body = handle_screen()
+            self._send(status, "application/json", json.dumps(body).encode())
+        elif url.path == "/api/watchlists":
+            status, body = handle_watchlists()
             self._send(status, "application/json", json.dumps(body).encode())
         elif url.path == "/api/prices":
             status, body = handle_prices(url.query)
