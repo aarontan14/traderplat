@@ -1513,6 +1513,17 @@ def test_the_larger_capital_spending_tag_is_the_whole():
     assert extract_inputs(facts, shares=1)[1] == {"2025-12-31": 390}
 
 
+def test_an_old_balance_sheet_isnt_used_with_todays_earnings():
+    from stock import analyse_stock
+    old, new = ("2018-01-01", "2018-12-31"), ("2025-01-01", "2025-12-31")
+    facts = _company_facts(NetIncomeLoss=[(*old, 20, "10-K"), (*new, 50, "10-K")])
+    facts["us-gaap"]["CashAndCashEquivalentsAtCarryingValue"] = {"units": {"USD": [{"end": old[1], "val": 3000}]}}  # PACCAR
+    facts["us-gaap"]["StockholdersEquity"] = {"units": {"USD": [{"end": old[1], "val": 100}, {"end": new[1], "val": 200}]}}
+    facts["dei"] = {"EntityCommonStockSharesOutstanding": {"units": {"shares": [{"end": "2019-01-31", "val": 1}, {"end": "2026-01-31", "val": 40}]}}}
+    r = analyse_stock("X", facts, 10.0, {})
+    assert r["summary"]["cash"] is None and r["summary"]["pb"] == 2 and r["shares"] == 40 and r["balance_date"] == "2025-12-31"
+
+
 # --- Watchlists ---
 
 def test_clean_watchlists_tidies_tickers_and_names():

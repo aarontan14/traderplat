@@ -109,13 +109,13 @@ Finnhub's free plan returns at most 1,500 rows per call and keeps the latest dat
 
 So a Finnhub date one day before the pattern is treated as a projection: the estimate stays, and Finnhub's analyst forecast is kept. The morning or evening session always comes from the company's own filing history. The API key goes in a request header, so it never appears in a URL or log.
 
-### A whole-market screen in about 146 requests
+### A whole-market screen in about 150 requests
 
-The SEC's "frames" endpoint returns one figure, such as revenue for calendar 2025, for every filer at once. About 146 of those calls (each metric's alternative tags, for four years and two balance-sheet dates) give the screen about 4,600 companies in roughly 15 seconds, within the SEC's limit of 10 a second, and the server keeps the result for 12 hours. The browser does the filtering, so changing a filter is instant. There's no free bulk price feed, so prices are fetched only for the 50 rows on screen.
+The SEC's "frames" endpoint returns one figure, such as revenue for calendar 2025, for every filer at once. About 150 of those calls (each metric's alternative tags, for four years and two balance-sheet dates) give the screen about 4,600 companies in roughly 15 seconds, within the SEC's limit of 10 a second, and the server keeps the result for 12 hours. The browser does the filtering, so changing a filter is instant. There's no free bulk price feed, so prices are fetched only for the 50 rows on screen.
 
 ### Checking the numbers against each other
 
-The screener and the Analysis page get the same figures by different routes, so comparing them finds mistakes that neither shows alone. A check of 60 companies, mostly the largest, found 23 disagreements. A wider one covered the 360 largest by revenue, plus 180 spread across the rest. Looking into them turned up real errors:
+The screener and the Analysis page get the same figures by different routes, so comparing them finds mistakes that neither shows alone. A check of 60 companies, mostly the largest, found 23 disagreements. A wider one covered the 360 largest by revenue, plus about 270 spread across the rest. Looking into them turned up real errors:
 
 - The screener gave AT&T $11 billion of net cash. It has about $160 billion of net debt, filed under a tag the screener didn't read.
 - Cardinal Health's P/E used 2016 earnings, and Johnson & Johnson's operating margin used 2015 profit, because each company had stopped using a tag and the app took the newest figure it could find.
@@ -123,6 +123,7 @@ The screener and the Analysis page get the same figures by different routes, so 
 - About 500 companies, among them Valero, TJX and Truist, were missing from the screener because they report revenue under tags it didn't read. Many smaller banks tag no total at all, only the fees that count as contract revenue, so theirs is now net interest plus fees.
 - FedEx's profit showed as zero in the screener, and The RealReal's as $42 billion instead of a $42 million loss. SEC's bulk data gives the latest filing's figure, which for net income is often the proxy statement's, and many of those have the wrong units or sign. The screener now takes profit from the annual report.
 - Booking's P/E came out at 0.9, because a 25-for-1 split left its trailing year mixing old and new earnings per share. Filings restate only the periods they compare with, so the app now takes each company's splits from Yahoo and applies them to every figure filed earlier. That also covers a split since the last filing, such as SanDisk's.
+- PACCAR's page set today's earnings against its 2018 balance sheet, the last one with a cash figure under the tag the app read.
 - The screener counted missing capital spending as zero, so all of ConocoPhillips's operating cash flow looked free. That affected about 700 companies.
 
 Now one rule works out cash and debt for every page. Ratios only combine figures for the same twelve months. A figure that can't be found is left blank: if a company pays enough interest to imply real borrowing but the data has no debt total, as with Oracle and Ford, its debt is unknown, not zero. Five disagreements remain, such as a small company whose filing overstates its revenue a thousandfold.

@@ -197,6 +197,9 @@ def analyse_stock(name: str, facts: dict, price: float, closes: dict[str, float]
     current = lambda ends: bool(ends) and asof is not None and abs(_days(max(ends), asof)) <= 20
     latest_ttm = {m: v["ttm"][max(v["ttm"])] for m, v in s.items() if current(v["ttm"])}
     on = max((e for m in ("cash", "debt") for k in ("quarterly", "annual") for e in s[m][k]), default=None)
+    latest = max((e for m in ("revenue", "net_income") for k in ("quarterly", "annual") for e in s[m][k]), default=None)
+    if on and latest and _days(on, latest) > 100:  # the last balance sheet with cash on it is old (PACCAR's is from 2018)
+        on = latest
     cash, debt = balance_at(gaap, on) if on else (None, None)
     equity = (_at(gaap, "StockholdersEquity", on) or  # some file only the total with other owners' share (AT&T)
               _at(gaap, "StockholdersEquityIncludingPortionAttributableToNoncontrollingInterest", on)

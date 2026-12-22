@@ -225,7 +225,8 @@ def extract_inputs(facts: dict, shares: float | None = None) -> tuple[Inputs, di
 
 
 CASH_TAGS = ("CashAndCashEquivalentsAtCarryingValue", "CashCashEquivalentsAndShortTermInvestments",
-             "CashCashEquivalentsRestrictedCashAndRestrictedCashEquivalents")
+             "CashCashEquivalentsRestrictedCashAndRestrictedCashEquivalents",
+             "CashCashEquivalentsRestrictedCashAndRestrictedCashEquivalentsIncludingDisposalGroupAndDiscontinuedOperations", "Cash")
 DEBT_TAGS = ("LongTermDebt", "LongTermDebtNoncurrent", "LongTermDebtAndCapitalLeaseObligations", "LongTermDebtCurrent",
              "LongTermDebtAndCapitalLeaseObligationsCurrent", "DebtCurrent", "CommercialPaper", "ShortTermBorrowings",
              "DebtInstrumentCarryingAmount")

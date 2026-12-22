@@ -1,7 +1,7 @@
 """Whole-market screen from SEC "frames": one figure for every filer in one request.
 
 A frame holds each company's value for one calendar period (CY2025 for a full year, CY2026Q3I for a balance
-on a quarter-end date). About 146 requests give revenue, profit, cash flow and balance sheet for ~5,000
+on a quarter-end date). About 150 requests give revenue, profit, cash flow and balance sheet for ~5,000
 companies; the page filters them in the browser.
 """
 import re
