@@ -22,6 +22,7 @@ from edgar import fetch_submissions
 from stock import analyse_stock, series
 from screener import fetch_screen
 import watchlist
+from insiders import insider_trades
 from concurrent.futures import ThreadPoolExecutor
 
 PAGE = Path(__file__).with_name("index.html")
@@ -197,6 +198,20 @@ def handle_earnings(query: str, subs=fetch_submissions, fetch=fetch_facts, calen
         return 502, {"error": "Couldn't reach SEC EDGAR. Try again in a minute."}
 
 
+def handle_insiders(query: str, subs=fetch_submissions) -> tuple[int, dict]:
+    """Insiders' purchases and sales over the last 180 days."""
+    ticker = parse_qs(query).get("ticker", [""])[0].strip().upper()
+    if not ticker:
+        return 400, {"error": "Enter a ticker."}
+    try:
+        name, cik, recent = _recent_filings(ticker, subs)
+        return 200, {"name": name, "ticker": ticker, **insider_trades(cik, recent, date.today())}
+    except SystemExit as e:
+        return 400, {"error": str(e)}
+    except requests.RequestException:
+        return 502, {"error": "Couldn't reach SEC EDGAR. Try again in a minute."}
+
+
 def handle_screen(fetch=fetch_screen) -> tuple[int, dict]:
     with _screen_lock:  # ~40 SEC requests; one build at a time
         if not _screen or time.monotonic() - _screen[0] > 12 * 3600:
@@ -288,6 +303,9 @@ class Handler(BaseHTTPRequestHandler):
             self._send(status, "application/json", json.dumps(body).encode())
         elif url.path == "/api/earnings":
             status, body = handle_earnings(url.query)
+            self._send(status, "application/json", json.dumps(body).encode())
+        elif url.path == "/api/insiders":
+            status, body = handle_insiders(url.query)
             self._send(status, "application/json", json.dumps(body).encode())
         elif url.path == "/api/candles":
             status, body = handle_candles(url.query)

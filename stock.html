@@ -77,6 +77,15 @@
   .ranges { display: inline-flex; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
   .ranges button { background: none; color: var(--ink-2); font-weight: 500; padding: 4px 10px; font-size: 12px; border-radius: 0; }
   .ranges button[aria-pressed=true] { background: var(--accent); color: #fff; }
+  .insiders { margin-top: 16px; }
+  .insiders .totals { margin: 0 0 4px; }
+  .insiders .scroll { overflow-x: auto; }
+  .insiders table { width: 100%; border-collapse: collapse; margin-top: 8px; font-size: 12px; font-variant-numeric: tabular-nums; }
+  .insiders th { color: var(--ink-2); font-weight: 500; }
+  .insiders td, .insiders th { padding: 5px 10px 5px 0; text-align: left; border-bottom: 1px solid var(--border); white-space: nowrap; }
+  .insiders .num { text-align: right; }
+  .insiders .bought { color: var(--good); font-weight: 600; } .insiders .sold { color: var(--bad); font-weight: 600; }
+  .insiders button { background: none; color: var(--accent); font-weight: 500; padding: 8px 0 0; font-size: 12px; }
   .legend { font-size: 12px; color: var(--ink-2); font-variant-numeric: tabular-nums; min-height: 18px; margin: 6px 0; }
   .legend b { color: var(--ink); font-weight: 600; } .legend i { display: inline-block; width: 10px; height: 2px; vertical-align: middle; margin: 0 4px 0 10px; }
   #candles { height: 380px; }
@@ -127,6 +136,12 @@
       <button type="button" data-p="annual" aria-pressed="false">Annual</button>
     </div></div>
     <div class="grid" id="grid"></div>
+    <div class="card insiders">
+      <h2>Insider trades</h2>
+      <p class="totals" id="insider-totals"></p>
+      <div class="meta" id="insider-meta"></div>
+      <div class="scroll" id="insider-table"></div>
+    </div>
     <div class="card brief">
       <h2>Company overview</h2>
       <div class="meta" id="brief-meta"></div>
@@ -192,7 +207,7 @@ async function load() {
     const d = await r.json();
     if (mine !== seq) return;
     if (!r.ok) { $("error").textContent = d.error; $("error").hidden = false; $("results").hidden = true; return; }
-    data = d; render(); loadBrief(ticker, mine); loadCandles(ticker, mine); watchMenu(ticker);
+    data = d; render(); loadBrief(ticker, mine); loadCandles(ticker, mine); watchMenu(ticker); loadInsiders(ticker, mine);
   } catch {
     if (mine === seq) { $("error").textContent = "Couldn't reach the local server."; $("error").hidden = false; }
   }
@@ -423,6 +438,53 @@ function showRange() {
   const last = candles[candles.length - 1].time, d = new Date(last);
   d.setMonth(d.getMonth() - months);
   priceChart.timeScale().setVisibleRange({ from: d.toISOString().slice(0, 10), to: last });
+}
+
+// Trade values: big() is for company-size figures and prints anything under a million to the cent.
+const amount = x => x != null && x < 1e6 ? "$" + Math.round(x).toLocaleString("en-US") : big(x);
+
+async function loadInsiders(ticker, mine) {
+  const totals = $("insider-totals"), meta = $("insider-meta"), box = $("insider-table");
+  totals.textContent = box.innerHTML = "";
+  meta.textContent = "Reading Form 4 filings…";
+  let d;
+  try {
+    const r = await fetch("/api/insiders?" + new URLSearchParams({ ticker }));
+    d = await r.json();
+    if (!r.ok) throw new Error(d.error);
+  } catch (e) {
+    if (mine === seq) meta.textContent = "Insider trades couldn't be loaded: " + e.message;
+    return;
+  }
+  if (mine !== seq) return;
+  const plural = (n, one, many = one + "s") => `${n} ${n === 1 ? one : many}`;
+  const total = (verb, t) => t.people ? `<span class="${verb}">${verb === "bought" ? "Bought" : "Sold"} ` +
+    `${t.value ? amount(t.value) : "at undisclosed prices"}</span> (${plural(t.people, "filer")})` : `None ${verb}`;
+  totals.innerHTML = total("bought", d.bought) + " · " + total("sold", d.sold);
+  const unpriced = d.bought.unpriced + d.sold.unpriced;
+  meta.textContent = `Purchases and sales, on the open market or private, from Form 4s filed since ${d.covers_from}` +
+    (d.covers_from > d.since ? " (the latest 100; there are more)" : "") + "." +
+    (d.other ? ` ${plural(d.other, "other transaction")}, such as grants, option exercises and tax withholding, not shown.` : "") +
+    (unpriced ? ` ${plural(unpriced, "trade")} without a stated price left out of the totals.` : "") +
+    (d.missed ? ` ${plural(d.missed, "filing")} couldn't be read.` : "") +
+    (d.trades.some(t => t.plan) ? " Plan: the filing says a trade was under a 10b5-1 plan, arranged in advance." : "");
+  if (!d.trades.length) return;
+  const classes = new Set(d.trades.map(t => t.security)).size > 1;  // name the share class only where it varies
+  const draw = rows => {
+    box.innerHTML = `<table><thead><tr><th>Date</th><th>Person</th><th>Role</th><th></th><th class="num">Shares</th>
+      <th class="num">Avg price</th><th class="num">Value</th><th>Plan</th><th></th></tr></thead><tbody>` + rows.map(t =>
+      `<tr><td>${esc(t.date)}</td><td>${esc(t.person)}</td><td>${esc(t.role)}</td><td><span class="${t.action}">${t.action === "bought" ? "Bought" : "Sold"}</span>${classes ? " " + esc(t.security) : ""}</td>
+       <td class="num">${Math.round(t.shares).toLocaleString("en-US")}</td><td class="num">${t.price == null ? "n/a" : perShare(t.price)}</td>
+       <td class="num">${amount(t.value)}</td><td>${t.plan ? "Yes" : ""}</td>
+       <td><a href="${esc(t.url)}" target="_blank" rel="noopener">Filing</a></td></tr>`).join("") + "</tbody></table>";
+  };
+  draw(d.trades.slice(0, 10));
+  if (d.trades.length > 10) {
+    const more = document.createElement("button");
+    more.type = "button"; more.textContent = `Show all ${d.trades.length} trades`;
+    more.onclick = () => draw(d.trades);
+    box.append(more);
+  }
 }
 
 async function loadCandles(ticker, mine) {

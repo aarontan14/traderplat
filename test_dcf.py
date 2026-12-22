@@ -971,3 +971,107 @@ def test_stock_page_still_shows_a_company_with_no_share_count_and_says_why():
     status, body = server.handle_stock("ticker=tst", lambda t: ("Test Co", facts), lambda t: (50.0, "now"), lambda t: {})
     assert status == 200, body
     assert body["shares"] is None and body["summary"]["market_cap"] is None and "share count" in body["shares_note"]
+
+
+# --- Insider trades (Form 4) ---
+
+def _form4(trades, issuer=7, owners=("Doe Jane",), relation="<isOfficer>1</isOfficer><officerTitle>CFO</officerTitle>", plan="0"):
+    """A Form 4 from (date, code, shares, price or None) trades."""
+    owner = "".join(f"<reportingOwner><reportingOwnerId><rptOwnerName>{o}</rptOwnerName></reportingOwnerId>"
+                    f"<reportingOwnerRelationship>{relation}</reportingOwnerRelationship></reportingOwner>" for o in owners)
+    rows = "".join(
+        f"<nonDerivativeTransaction><securityTitle><value>Common Stock</value></securityTitle><transactionDate><value>{d}</value></transactionDate>"
+        f"<transactionCoding><transactionCode>{c}</transactionCode></transactionCoding><transactionAmounts>"
+        f"<transactionShares><value>{n}</value></transactionShares><transactionPricePerShare>"
+        + (f"<value>{p}</value>" if p is not None else '<footnoteId id="F1"/>') +
+        "</transactionPricePerShare></transactionAmounts></nonDerivativeTransaction>" for d, c, n, p in trades)
+    return (f'<?xml version="1.0"?><ownershipDocument><issuer><issuerCik>{issuer:010d}</issuerCik></issuer>{owner}'
+            f"<aff10b5One>{plan}</aff10b5One><nonDerivativeTable>{rows}</nonDerivativeTable></ownershipDocument>").encode()
+
+
+def test_form4_adds_up_price_lines_and_ignores_grants_and_tax_withholding():
+    from insiders import parse_form4
+    f = parse_form4(_form4([("2026-12-14", "S", 100, 10), ("2026-12-14", "S", 300, 20), ("2026-12-15", "P", 5, 8),
+                            ("2026-12-14", "A", 999, 0), ("2026-12-14", "F", 50, 10)], plan="true"))
+    assert f["issuer"] == 7 and f["other"] == 2
+    sale, buy = f["trades"]
+    assert sale == {"date": "2026-12-14", "action": "sold", "shares": 400, "value": 7000, "price": 17.5,
+                    "person": "Doe Jane", "role": "CFO", "plan": True, "security": "Common Stock"}
+    assert buy["action"] == "bought" and buy["value"] == 40
+
+
+def test_form4_without_a_price_has_no_value_rather_than_zero():
+    from insiders import parse_form4
+    t = parse_form4(_form4([("2026-12-14", "S", 100, 10), ("2026-12-14", "S", 100, None)]))["trades"][0]
+    assert t["shares"] == 200 and t["value"] is None and t["price"] is None
+
+
+def test_form4_names_joint_filers_and_roles():
+    from insiders import parse_form4
+    f = parse_form4(_form4([("2026-12-14", "P", 1, 1)], owners=("Fund A", "Fund B", "Fund C"),
+                           relation="<isDirector>true</isDirector><isTenPercentOwner>1</isTenPercentOwner>"))
+    assert f["trades"][0]["person"] == "Fund A and 2 others" and f["trades"][0]["role"] == "Director, 10% owner"
+
+
+def test_form4_keeps_share_classes_apart():
+    # Berkshire's Class A costs 1,500 times its Class B: one average price for both would mean nothing.
+    from insiders import parse_form4
+    xml = _form4([("2026-12-14", "S", 1, 750000), ("2026-12-14", "S", 10, 500)]).replace(b"Common Stock", b"Class A", 1)
+    assert [(t["security"], t["price"]) for t in parse_form4(xml)["trades"]] == [("Class A", 750000), ("Common Stock", 500)]
+
+
+def test_form4_takes_the_job_title_from_the_remarks_when_the_filing_points_there():
+    from insiders import parse_form4
+    xml = _form4([("2026-12-14", "S", 1, 1)], relation="<isOfficer>1</isOfficer><officerTitle>See Remarks</officerTitle>")
+    role = lambda remarks: parse_form4(xml.replace(b"</ownershipDocument>", remarks + b"</ownershipDocument>"))["trades"][0]["role"]
+    assert role(b"<remarks>General Counsel</remarks>") == "General Counsel"
+    assert role(b"<remarks>" + b"x" * 200 + b"</remarks>") == role(b"") == "Officer"  # a paragraph isn't a title
+
+
+def _f4_table(*rows):
+    return {"form": [r[0] for r in rows], "filingDate": [r[1] for r in rows], "accessionNumber": [r[2] for r in rows],
+            "primaryDocument": ["xslF345X06/form4.xml"] * len(rows)}
+
+
+def test_insider_trades_cover_six_months_of_this_companys_own_form4s():
+    from datetime import date
+    from insiders import insider_trades
+    docs = {"0-1": _form4([("2026-12-14", "S", 100, 10)]), "0-2": _form4([("2026-12-10", "P", 10, 10)], owners=("Roe Al",)),
+            "0-3": _form4([("2026-12-09", "S", 9, 9)], issuer=8),  # this company trading another company's shares
+            "0-4": _form4([("2026-12-01", "M", 5, 1)])}
+    recent = _f4_table(("4", "2026-12-15", "0-1"), ("10-Q", "2026-12-12", "0-9"), ("4", "2026-12-11", "0-2"),
+                       ("4", "2026-12-10", "0-3"), ("4", "2026-12-02", "0-4"), ("4", "2026-12-01", "0-5"),
+                       ("4", "2026-01-02", "0-6"))
+
+    def get(url):
+        assert "xsl" not in url  # that path is the styled HTML view, not the XML
+        n = url.split("/")[-2]
+        if n == "05":
+            raise requests.ConnectionError("down")
+        return docs[f"{n[0]}-{n[1]}"]
+    r = insider_trades(7, recent, date(2026, 12, 22), get)
+    assert [(t["date"], t["person"]) for t in r["trades"]] == [("2026-12-14", "Doe Jane"), ("2026-12-10", "Roe Al")]
+    assert r["trades"][0]["url"].endswith("/7/01/xslF345X06/form4.xml")  # people get the readable view
+    assert r["bought"] == {"value": 100, "people": 1, "unpriced": 0} and r["sold"] == {"value": 1000, "people": 1, "unpriced": 0}
+    assert r["other"] == 1 and r["missed"] == 1 and r["since"] == "2026-06-25" and r["covers_from"] == "2026-06-25"
+
+
+def test_insider_trades_say_how_far_back_they_go_when_there_are_too_many_filings():
+    from datetime import date
+    from insiders import insider_trades
+    recent = _f4_table(*[("4", d, f"0-{i}") for i, d in enumerate(("2026-12-03", "2026-12-02", "2026-12-01"))])
+    r = insider_trades(7, recent, date(2026, 12, 22), lambda u: _form4([("2026-12-01", "S", 1, 1)]), limit=2)
+    assert len(r["trades"]) == 2 and r["covers_from"] == "2026-12-02"
+
+
+def test_api_insiders_reports_errors_readably():
+    import server
+    server._submissions.clear()
+    subs = lambda t: ("Test Co", 7, _f4_table())
+    status, body = server.handle_insiders("ticker=tst", subs)
+    assert status == 200 and body["trades"] == [] and body["name"] == "Test Co"
+    assert server.handle_insiders("ticker=")[0] == 400
+
+    def down(t):
+        raise requests.ConnectionError("down")
+    assert server.handle_insiders("ticker=other", down)[0] == 502
