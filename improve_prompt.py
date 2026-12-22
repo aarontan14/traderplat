@@ -89,15 +89,19 @@ def improve(baseline: str, score, propose, iterations: int, write, log, forbidde
         log(entry)
     result = {"baseline": baseline, "best": best, "train": best_score, "history": history, "adopted": False}
     if best != baseline:
-        base_test, best_test = score(baseline, "test"), score(best, "test")
-        result |= {"test_baseline": base_test, "test_best": best_test}
-        complete = not (base_test.get("errors") or best_test.get("errors"))
-        if complete and best_test["correct"] >= base_test["correct"] and best_test["traps"] >= base_test["traps"]:
-            write(best)
-            result["adopted"] = True
-        log({"round": "held-out", "baseline": base_test["correct"], "best": best_test["correct"],
-             "adopted": result["adopted"]})
+        result |= held_out(baseline, best, score, write, log)
     return result
+
+
+def held_out(baseline: str, best: str, score, write, log) -> dict:
+    """Scores both prompts on the companies the loop never saw, and adopts `best` if it's no worse there."""
+    base_test, best_test = score(baseline, "test"), score(best, "test")
+    complete = not (base_test.get("errors") or best_test.get("errors"))
+    adopted = complete and best_test["correct"] >= base_test["correct"] and best_test["traps"] >= base_test["traps"]
+    if adopted:
+        write(best)
+    log({"round": "held-out", "baseline": base_test["correct"], "best": best_test["correct"], "adopted": adopted})
+    return {"test_baseline": base_test, "test_best": best_test, "adopted": adopted}
 
 
 _loaded: dict[str, tuple] = {}
