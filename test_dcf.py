@@ -1524,6 +1524,42 @@ def test_an_old_balance_sheet_isnt_used_with_todays_earnings():
     assert r["summary"]["cash"] is None and r["summary"]["pb"] == 2 and r["shares"] == 40 and r["balance_date"] == "2025-12-31"
 
 
+def test_a_doubtful_proxy_profit_is_looked_up_in_the_annual_report(monkeypatch):
+    import screener
+    year = {"start": "2025-01-01", "end": "2025-12-31"}
+    frame = lambda *rows: {"data": [{"cik": c, "entityName": "X", "val": v, "accn": a, **year} for c, v, a in rows]}
+    profit = frame((1, 265e3, "proxy"), (2, 100e6, "proxy"), (3, 5.9e6, "proxy"), (4, 9e3, "10-K"))
+    others = [frame(*((c, 1e9, "10-K") for c in (1, 2, 3, 4)))]
+    eps, shares = [frame((1, 19.5, "10-K"), (2, 9.0, "10-K"), (3, -0.6, "10-K"), (4, 9.0, "10-K"))], \
+        [frame(*((c, 1e7, "10-K") for c in (1, 2, 3, 4)))]
+    rows = screener.doubtful_profits([profit, frame(), frame()], others, eps, shares)
+    assert [r["cik"] for r in screener.doubtful_profits([profit, frame(), frame((1, 2e8, "10-K"))], others, eps, shares)] == [3]
+    assert [r["cik"] for r in rows] == [1, 3]  # Chemed (thousands) and Aware (sign); 2 agrees, and 4 is the 10-K itself
+    filed = [{**year, "val": 265.2e6, "form": "10-K", "accn": "k"}, {**year, "val": 265e3, "form": "DEF 14A", "accn": "proxy"},
+             {"start": "2024-01-01", "end": "2024-12-31", "val": 300e6, "form": "10-K", "accn": "k"}]
+    monkeypatch.setattr(screener, "_get", lambda url: {"units": {"USD": filed}})
+    fixed = screener.annual_profit(rows[0])
+    assert screener.merge_profit([{"data": [fixed]}, frame(), frame()], others) == {1: ("X", 265.2e6)}
+    monkeypatch.setattr(screener, "_get", lambda url: {"units": {"USD": filed[1:]}})
+    assert screener.annual_profit(rows[0]) == rows[0]
+
+
+def test_share_counts_in_the_wrong_units_are_put_right():
+    from edgar import share_units_fixed
+    y = ("2025-01-01", "2025-12-31")
+    facts = _company_facts(NetIncomeLoss=[(*y, -256.7e6, "10-K")])
+    facts["us-gaap"]["EarningsPerShareDiluted"] = {"units": {"USD/shares": _duration((*y, -3.0, "10-K"))}}
+    tag = "WeightedAverageNumberOfDilutedSharesOutstanding"
+    count = lambda v: share_units_fixed({"us-gaap": facts["us-gaap"] | {tag: {"units": {"shares": _duration((*y, v, "10-K"))}}}})["us-gaap"][tag]["units"]["shares"][0]["val"]
+    assert count(85.6e9) == 85.6e6 and count(85.6e6) == 85.6e6  # Repay
+    assert share_units_fixed({"ifrs-full": {}}) == {"ifrs-full": {}}
+
+
+def test_no_pe_when_profit_and_earnings_per_share_disagree_on_the_sign():
+    from stock import summary
+    assert summary(price=2.85, shares=15e6, ttm={"net_income": -83e6, "eps": 3.85}, cash=0, debt=0, equity=0, growth={})["pe"] is None
+
+
 # --- Watchlists ---
 
 def test_clean_watchlists_tidies_tickers_and_names():

@@ -1,7 +1,7 @@
 """Whole-market screen from SEC "frames": one figure for every filer in one request.
 
 A frame holds each company's value for one calendar period (CY2025 for a full year, CY2026Q3I for a balance
-on a quarter-end date). About 150 requests give revenue, profit, cash flow and balance sheet for ~5,000
+on a quarter-end date). About 260 requests give revenue, profit, cash flow and balance sheet for ~5,000
 companies; the page filters them in the browser.
 """
 import re
@@ -10,10 +10,11 @@ from datetime import date, timedelta
 
 import requests
 
-from edgar import (BANK_REVENUE, CAPEX_FALLBACKS, CAPEX_TAGS, CASH_TAGS, CLAIM_TAGS, DEBT_TAGS, INTEREST_TAGS, OTHER_BALANCE_TAGS,
+from edgar import (ANNUAL_FORMS, BANK_REVENUE, CAPEX_FALLBACKS, CAPEX_TAGS, CASH_TAGS, CLAIM_TAGS, DEBT_TAGS, INTEREST_TAGS, OTHER_BALANCE_TAGS,
                    REVENUE_FALLBACK, REVENUE_TAGS, SHORT_TERM_TAGS, _get, cash_and_debt, holds_customers_money, main_figure)
 
 FRAME = "https://data.sec.gov/api/xbrl/frames/{taxonomy}/{tag}/{unit}/{period}.json"
+CONCEPT = "https://data.sec.gov/api/xbrl/companyconcept/CIK{cik:010d}/us-gaap/{tag}.json"
 ANNUAL = {  # metric -> alternative tags; where a company reports several, the largest wins unless noted
     "revenue": REVENUE_TAGS[1:],  # preferred ones last; the first is long out of use
     "revenue_fallback": (REVENUE_FALLBACK,),
@@ -64,6 +65,33 @@ def merge_first(frames: list[dict]) -> dict[int, tuple[str, float]]:
     return out
 
 
+def doubtful_profits(profits: list[dict], others: list[dict], eps: list[dict], shares: list[dict]) -> list[dict]:
+    """The rows of the NetIncomeLoss frame that came from a proxy statement and are far from earnings per share times
+    shares. In 2025 that was about a tenth of the proxies' figures. Which side is wrong varies, so the 10-K decides.
+    Where the annual report has one of the other two profit tags, merge_profit can already tell."""
+    report = {(r["cik"], r.get("accn")) for f in others for r in f["data"]}
+    settled = {r["cik"] for f in profits[1:] for r in f["data"] if (r["cik"], r.get("accn")) in report}
+    filers = {cik for cik, _ in report} - settled
+    per_share, count = ({cik: v for cik, (_, v) in merge_first(f).items()} for f in (eps, shares))
+    out = []
+    for r in profits[0]["data"]:
+        implied = per_share.get(r["cik"], 0) * count.get(r["cik"], 0)
+        if r["cik"] in filers and (r["cik"], r.get("accn")) not in report and implied and not 0.2 < r["val"] / implied < 5:
+            out.append(r)
+    return out
+
+
+def annual_profit(row: dict) -> dict:
+    """That row with the figure from the company's own annual report for the same year, if it has one."""
+    try:
+        facts = _get(CONCEPT.format(cik=row["cik"], tag="NetIncomeLoss"))
+    except requests.HTTPError:
+        return row
+    found = [f for f in facts["units"].get("USD", []) if f["form"].startswith(ANNUAL_FORMS)
+             and (f.get("start"), f["end"]) == (row.get("start"), row["end"])]
+    return {**row, "val": found[-1]["val"], "accn": found[-1]["accn"], "checked": True} if found else row
+
+
 def merge_profit(frames: list[dict], others: list[dict]) -> dict[int, tuple[str, float]]:
     """cik -> (name, net income) from the frames for NetIncomeLoss, the same for common shares only, and ProfitLoss, which
     includes other owners' share. A frame gives the latest filing's figure, which for net income is often the proxy
@@ -78,7 +106,7 @@ def merge_profit(frames: list[dict], others: list[dict]) -> dict[int, tuple[str,
     for f in frames:
         names |= {r["cik"]: r["entityName"] for r in f["data"]}
         given.append({r["cik"]: r["val"] for r in f["data"]})
-        checked.append({r["cik"]: r["val"] for r in f["data"] if r.get("accn") in report.get(r["cik"], ())})
+        checked.append({r["cik"]: r["val"] for r in f["data"] if r.get("checked") or r.get("accn") in report.get(r["cik"], ())})
     out = {}
     for cik, name in names.items():
         value = _profit(*(d.get(cik) for d in (*given, *checked)), scale.get(cik))
@@ -153,6 +181,9 @@ def screen_rows(frames: dict, tickers: dict[int, str], years: tuple[int, ...]) -
             capex = get("capex_fallback", year, cik)
         fcf = ocf - abs(capex) if None not in (ocf, capex) else None  # unknown spending isn't zero: ConocoPhillips
         ratio = lambda x: x / revenue if x is not None else None
+        average = get("diluted_shares", None, cik)
+        if average and average > 5e10:  # more than any US company has: Repay files its count a thousand times too high
+            average = None
         rows.append({
             "ticker": ticker, "name": names[cik], "year": year, "revenue": revenue,
             "revenue_growth": revenue / prior - 1 if prior and prior > 0 else None,
@@ -160,7 +191,7 @@ def screen_rows(frames: dict, tickers: dict[int, str], years: tuple[int, ...]) -
             "shares_date": get("shares_date", None, cik),
             "net_cash": get("net_cash", None, cik),
             # a company known only by its preferred shares has no price to multiply the count by
-            "shares": None if PREFERRED.search(ticker) else get("shares", None, cik) or get("diluted_shares", None, cik),
+            "shares": None if PREFERRED.search(ticker) else get("shares", None, cik) or average,
         })
     return rows
 
@@ -196,16 +227,29 @@ def fetch_screen(today: date | None = None) -> dict:
     balances = {("us-gaap", t, "USD", q) for t in BALANCE_TAGS for q in quarters}
     interest_calls = {("us-gaap", t, "USD", f"CY{today.year - 1}") for t in INTEREST_TAGS} | \
         {("us-gaap", t, "USD", q.removesuffix("I")) for t in INTEREST_TAGS for q in quarters}
-    calls = sorted({c for cs in jobs.values() for c in cs} | balances | interest_calls)
+    per_share = {y: [[("us-gaap", t, unit, f"CY{y}") for t in tags] for tags, unit in (
+        (("EarningsPerShareDiluted", "EarningsPerShareBasic"), "USD-per-shares"),
+        (("WeightedAverageNumberOfDilutedSharesOutstanding", "WeightedAverageNumberOfSharesOutstandingBasic"), "shares"))]
+        for y in years[:-1]}
+    calls = sorted({c for cs in jobs.values() for c in cs} | balances | interest_calls
+                   | {c for pair in per_share.values() for cs in pair for c in cs})
     with ThreadPoolExecutor(4) as pool:  # SEC allows 10 requests a second; 6 workers went over it
         got = dict(zip(calls, pool.map(lambda c: _frame(*c), calls)))
+        in_report = {y: [got[c] for m in ("revenue", "revenue_fallback", "ocf") for c in jobs[(m, y)]] for y in per_share}
+        shown = set()  # companies with a later year on file, whose older years the screener doesn't show
+        for y, pair in per_share.items():
+            call = jobs[("net_income", y)][0]
+            doubtful = doubtful_profits([got[c] for c in jobs[("net_income", y)]], in_report[y], *([got[c] for c in cs] for cs in pair))
+            fixed = {r["cik"]: r for r in pool.map(annual_profit, [r for r in doubtful if r["cik"] not in shown])}
+            shown |= {r["cik"] for c in jobs[("revenue", y)] for r in got[c]["data"]}
+            got[call] = {"data": [fixed.get(r["cik"], r) for r in got[call]["data"]]}
     interest = {cik: v for cik, (_, v) in merge_max([got[c] for c in interest_calls]).items() if v > 0}
     frames = {("net_cash", None): net_cash_frame([{t: got[("us-gaap", t, "USD", q)] for t in BALANCE_TAGS}
                                                   for q in reversed(quarters)], interest)}
     for (metric, period), cs in jobs.items():
         found = [got[c] for c in cs]
         if metric == "net_income":
-            merged = merge_profit(found, [got[c] for m in ("revenue", "revenue_fallback", "ocf") for c in jobs[(m, period)]])
+            merged = merge_profit(found, in_report[period])
         else:
             merged = (merge_revenue if metric == "revenue" else merge_first if metric in FIRST else merge_max)(found)
         if metric in ANNUAL:

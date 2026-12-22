@@ -166,6 +166,8 @@ def summary(price: float, shares: float | None, ttm: dict, cash: float | None, d
     ebitda, fcf, sbc = ttm.get("ebitda"), ttm.get("fcf"), ttm.get("sbc")
     earnings, eps, dividends, dps = (ttm.get(k) for k in ("net_income", "eps", "dividends_paid", "dps"))
     # Per share or in total, a ratio is the same, so either will do when a company's filings lack the other.
+    if eps is not None and earnings is not None and (eps > 0) != (earnings > 0):
+        eps = None  # one is distorted: Comscore's loss was a profit per share, after a one-off gain on its preferred stock
     pe = div(price, eps) if eps is not None else div(mcap, earnings) if mcap else None
     payout = div(dividends, earnings) if dividends is not None else div(dps, eps)
     return {

@@ -5,7 +5,7 @@ import requests
 
 from dcf import (DISCOUNT_STEPS, TERMINAL_STEPS, Scenario, implied_growth, present_values, sensitivity,
                  value_per_share)
-from edgar import annual_revenue, extract_inputs, fetch_facts, split_adjusted
+from edgar import annual_revenue, extract_inputs, fetch_facts, share_units_fixed, split_adjusted
 from price import fetch_price, fetch_risk_free, fetch_splits, fetch_weekly_closes
 from wacc import beta, wacc
 
@@ -38,6 +38,7 @@ def fetch_company(ticker: str) -> tuple[str, dict]:
     """A company's name and SEC facts, restated for stock splits, with the dates of any spin-offs. If the splits can't be had, neither usually can a
     price, so the facts are still returned."""
     name, facts = fetch_facts(ticker)
+    facts = share_units_fixed(facts)
     try:
         splits, spin_offs = fetch_splits(ticker)
         return name, {**split_adjusted(facts, splits), "spin_offs": spin_offs}

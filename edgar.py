@@ -84,6 +84,27 @@ def split_adjusted(facts: dict, splits: list[tuple[str, float]]) -> dict:
                                for tag, x in facts[part].items()} for part in ("us-gaap", "dei") if part in facts}}
 
 
+def share_units_fixed(facts: dict) -> dict:
+    """The facts with any average share count that's a thousand times too high or low put right, going by the same
+    period's profit and earnings per share (Repay files 83.5 billion shares for 83.5 million)."""
+    gaap = facts.get("us-gaap", {})
+    rows = lambda tag, unit: gaap.get(tag, {}).get("units", {}).get(unit, [])
+    profit = {(f.get("start"), f["end"]): f["val"] for f in rows("NetIncomeLoss", "USD") if f.get("form", "").startswith(("10-", "20-F", "40-F"))}
+    out = dict(gaap)
+    for kind, tag in (("Diluted", "WeightedAverageNumberOfDilutedSharesOutstanding"), ("Basic", "WeightedAverageNumberOfSharesOutstandingBasic")):
+        eps = {(f.get("start"), f["end"]): f["val"] for f in rows(f"EarningsPerShare{kind}", "USD/shares")}
+        fixed, changed = [], False
+        for f in rows(tag, "shares"):
+            key = (f.get("start"), f["end"])
+            implied = profit[key] / eps[key] if profit.get(key) and eps.get(key) else 0
+            factor = next((k for k in (1e3, 1e-3) if implied and 0.8 < abs(f["val"] / implied) / k < 1.25), None)
+            changed |= bool(factor)
+            fixed.append({**f, "val": f["val"] / factor} if factor else f)
+        if changed:
+            out[tag] = {**gaap[tag], "units": {**gaap[tag]["units"], "shares": fixed}}
+    return {**facts, "us-gaap": out} if gaap else facts
+
+
 def spun_off_since(facts: dict, on: str) -> str | None:
     """The date of a spin-off after `on`, the latest balance sheet's date, or None. The price then no longer includes a
     business that the figures still do (Corteva's seeds)."""
