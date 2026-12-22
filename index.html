@@ -74,6 +74,7 @@
   .question { font-weight: 600; overflow-wrap: anywhere; }
   .answer { margin-top: 6px; white-space: pre-wrap; }
   .answer sup { color: var(--accent); font-weight: 600; }
+  .year-note { margin: 10px 0 0; padding: 8px 12px; border-left: 3px solid var(--ink-2); font-size: 13px; }
   .quotes { margin: 10px 0 0; padding-left: 22px; color: var(--ink-2); font-size: 12px; }
   .quotes li { margin-bottom: 6px; white-space: pre-wrap; }
   @media (max-width: 720px) { .row, .sliders, .tiles { grid-template-columns: 1fr; } }
@@ -327,6 +328,7 @@ askForm.addEventListener("submit", async e => {
     const quotes = [];
     const answer = d.parts.map(p => esc(p.text) + p.quotes.map(qt => `<sup>[${quotes.push(qt)}]</sup>`).join("")).join("");
     $("thread").insertAdjacentHTML("beforeend", `<div class="exchange"><div class="question">${esc(q)}</div><div class="answer">${answer}</div>` +
+      (d.year_note ? `<p class="year-note"><strong>Check the year.</strong> ${esc(d.year_note)}</p>` : "") +
       (quotes.length ? `<ol class="quotes">${quotes.map(qt => `<li>&ldquo;${esc(qt)}&rdquo;</li>`).join("")}</ol>` : "") + "</div>");
     thread = [...thread, { q, a: d.parts.map(p => p.text).join("") }].slice(-6);  // the server uses the last six
     if (askForm.q.value.trim() === q) askForm.q.value = "";

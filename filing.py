@@ -81,10 +81,43 @@ FOLLOW_UP = (" The question may refer to earlier ones in this conversation. Earl
              "every figure up in the filing again, and quote only the filing, never an earlier answer.")
 
 
+YEAR = re.compile(r"(?<![\d$,.])(?:FY ?)?((?:19|20)\d\d)(?![\d%]|[,.]\d)")
+FIGURE = re.compile(r"\$\s?\d|\d,\d{3}|\d(?:\.\d+)?\s*(?:%|percent|million|billion)", re.I)
+
+
+def table_years(text: str, filed: str) -> set[str]:
+    """Years the filing's tables have columns for: those on a line with at least two years, one per cell. Past years count
+    only in an unbroken run back from the filing date: a stray 2014 in a debt or awards table isn't a year of results."""
+    years = set()
+    for line in text.split("\n"):
+        cells = [c for c in line.split("|") if c.strip()]
+        found = {y for c in cells for y in YEAR.findall(c)}
+        if len(found) > 1 and all(len(c) < 40 for c in cells):
+            years |= found
+    first = int(filed[:4])
+    while str(first - 1) in years:
+        first -= 1
+    return {y for y in years if int(y) >= first}
+
+
+def year_note(question: str, parts: list[dict], filing: dict) -> str | None:
+    """A warning when the question names a year this filing has no column for, but the answer gives figures and no quote
+    names that year. Models give 2024's figure for 2014 under every prompt tried, with a genuine quote beside it."""
+    if not FIGURE.search(" ".join(p["text"] for p in parts)):
+        return None
+    quoted = " ".join(q for p in parts for q in p["quotes"])
+    missing = sorted(set(YEAR.findall(question)) - table_years(filing["text"], filing["filed"]) - set(YEAR.findall(quoted)))
+    if not missing:
+        return None
+    return (f"This 10-K's yearly figures don't include {' or '.join(missing)}, and no quote mentions "
+            f"{'it' if len(missing) == 1 else 'them'}. The figures above are probably for another year.")
+
+
 def ask(filing: dict, question: str, client=None, history: list[dict] = ()) -> dict:
     """One question about one filing. Returns the answer as text pieces, each with the passages it cites.
     `history` is the earlier exchanges, oldest first, as {"q": question, "a": the answer's text}."""
-    return {**(_ask_gemini if provider() == "gemini" else _ask_claude)(filing, question, client, history), "provider": provider()}
+    answer = (_ask_gemini if provider() == "gemini" else _ask_claude)(filing, question, client, history)
+    return {**answer, "provider": provider(), "year_note": year_note(question, answer["parts"], filing)}
 
 
 def _ask_claude(filing: dict, question: str, client=None, history: list[dict] = ()) -> dict:

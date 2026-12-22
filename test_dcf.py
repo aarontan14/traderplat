@@ -1145,6 +1145,22 @@ def test_improve_carries_on_when_a_rewrite_cant_be_fetched():
     assert [e["decision"] for e in result["history"]] == ["no rewrite", "kept", "rejected"]
 
 
+def test_an_answer_for_a_year_the_filing_leaves_out_gets_a_warning():
+    from filing import table_years, year_note
+    text = ("| September 26, 2026 | September 27, 2025 | September 28, 2024\nTotal net sales | 416,161 | 391,035 | 383,285\n"
+            "In 2014 we issued $3 billion of notes, which we repaid in 2024.")
+    assert table_years(text, "2026-11-03") == {"2024", "2025", "2026"}  # a sentence isn't a column
+    assert table_years(text + "\nAwards | 2015 | 2014\nDue | 2027 | 2028", "2026-11-03") == {"2024", "2025", "2026", "2027", "2028"}
+    ask = lambda q, a, *quotes: year_note(q, [{"text": a, "quotes": list(quotes)}], {"text": text, "filed": "2026-11-03"})
+    row = "Total net sales | 416,161 | 391,035 | 383,285"
+    assert "don't include 2014" in ask("What was revenue in fiscal year 2014?", "It was $383,285 million.", row)
+    assert ask("What was revenue in FY2012 and 2014?", "$383,285 million.", row).count("2012 or 2014") == 1
+    assert ask("What was revenue in 2024?", "$383,285 million.", row) is None
+    assert ask("What was revenue in 2014?", "The filing doesn't cover 2014.") is None
+    assert ask("What notes were issued in 2014?", "$3 billion.", "In 2014 we issued $3 billion of notes") is None
+    assert ask("How much of the $2,014 million was cash?", "$12 million.") is None and ask("And the year before?", "$5 million.") is None
+
+
 def test_a_used_up_daily_limit_isnt_retried(monkeypatch):
     import eval_quotes
     monkeypatch.setattr(eval_quotes.time, "sleep", lambda s: pytest.fail("waited"))
