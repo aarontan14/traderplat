@@ -46,7 +46,7 @@
                 border-radius: 8px; padding: 3px; }
   .toggle button { background: none; color: var(--ink-2); font-weight: 500; padding: 6px 14px; }
   .toggle button[aria-pressed=true] { background: var(--accent); color: #fff; }
-  .grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; }
+  .grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
   .chart h2 { display: flex; justify-content: space-between; align-items: baseline; }
   .chart h2 span { color: var(--ink-2); font-weight: 500; font-variant-numeric: tabular-nums; }
   .key { display: flex; gap: 12px; font-size: 11px; color: var(--ink-2); margin: -4px 0 4px; }
@@ -105,7 +105,7 @@
   .watch .menu .error, .watch .menu .meta { padding: 4px 8px; margin: 0; font-size: 12px; }
   .watch .menu a { display: block; padding: 6px 8px; font-size: 12px; }
   @media (max-width: 560px) { .watch .menu { left: auto; right: 0; } }
-  @media (max-width: 900px) { .cases { grid-template-columns: 1fr; } .grid { grid-template-columns: repeat(2, 1fr); } .strip { grid-template-columns: repeat(2, 1fr); } }
+  @media (max-width: 900px) { .cases { grid-template-columns: 1fr; } .grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } .strip { grid-template-columns: repeat(2, 1fr); } }
 </style>
 </head>
 <body>
@@ -303,7 +303,14 @@ function render() {
   drawAll();
 }
 
+let chartWidth = 0;
+const cardWidth = () => $("grid").querySelector("svg")?.clientWidth || 0;
+// Charts are drawn at their real width, so text keeps its shape. Phones fire resize while scrolling: width alone counts.
+addEventListener("resize", () => { if (data && cardWidth() && cardWidth() !== chartWidth) drawAll(); });
+
 function drawAll() {
+  $("grid").innerHTML = `<div class="card chart"><svg></svg></div>`;
+  chartWidth = cardWidth();
   $("grid").innerHTML = CHARTS.map(([title, keys, fmt, kind]) => {
     const series = keys.map(k => data.series[k]?.[period] || {});
     const ends = [...new Set(series.flatMap(Object.keys))].sort();
@@ -321,10 +328,10 @@ function drawAll() {
 function chart(ends, series, fmt, kind, keys) {
   const vals = series.flatMap(s => ends.map(e => s[e]).filter(v => v != null));
   const lo = Math.min(0, ...vals), hi = Math.max(0, ...vals) || 1;
-  const W = 260, H = 150, L = 4, T = 14, B = lo < 0 ? 30 : 18;  // room for the scale's labels outside the bars
+  const W = chartWidth || 260, H = 150, L = 4, T = 14, B = lo < 0 ? 30 : 18;  // room for the scale's labels outside the bars
   const y = v => T + (hi - v) / (hi - lo) * (H - T - B);
-  const slot = (W - L) / ends.length, n = series.length, gap = 2;
-  const bw = Math.max(1, (slot - 4) / n - (n > 1 ? gap : 0));
+  const slot = (W - L) / ends.length, n = series.length, pad = Math.min(2, slot * 0.12), gap = n > 1 ? pad : 0;
+  const bw = Math.max(1, (slot - 2 * pad - gap * (n - 1)) / n);
   let marks = "";
   series.forEach((s, i) => {
     if (kind === "line") {
@@ -333,19 +340,19 @@ function chart(ends, series, fmt, kind, keys) {
     } else {
       ends.forEach((e, j) => {
         if (s[e] == null) return;
-        const x = L + slot * j + 2 + i * (bw + gap), top = Math.min(y(s[e]), y(0)), h = Math.max(1, Math.abs(y(s[e]) - y(0)));
+        const x = L + slot * j + pad + i * (bw + gap), top = Math.min(y(s[e]), y(0)), h = Math.max(1, Math.abs(y(s[e]) - y(0)));
         marks += `<rect x="${x}" y="${top}" width="${bw}" height="${h}" rx="${Math.min(2, bw / 2)}" fill="var(--s${i + 1})"/>`;
       });
     }
   });
   const hits = ends.map((e, j) => `<rect class="hit" x="${L + slot * j}" y="0" width="${slot}" height="${H}" fill="transparent"
     data-tip="${label(e, period)} (${e})${series.map((s, i) => `<br>${keys.length > 1 ? NAMES[keys[i]] + ": " : ""}${s[e] == null ? "n/a" : fmt(s[e])}`).join("")}"/>`).join("");
-  const step = Math.ceil(ends.length / 5);
+  const step = Math.ceil(ends.length / Math.min(5, Math.max(1, Math.floor(W / 42))));  // as many labels as fit
   const ticks = ends.map((e, j) => j % step ? "" : `<text x="${L + slot * (j + 0.5)}" y="${H - 4}" text-anchor="middle">${label(e, period)}</text>`).join("");
   const scale = `<line x1="${L}" x2="${W}" y1="${y(hi)}" y2="${y(hi)}" stroke="var(--grid)"/>
     <text x="${L}" y="${y(hi) - 4}">${fmt(hi)}</text>` +
     (lo < 0 ? `<text x="${L}" y="${y(lo) + 10}">${fmt(lo)}</text>` : "");
-  return `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="${keys.join(", ")} by period">
+  return `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${keys.join(", ")} by period">
     ${scale}<line x1="${L}" x2="${W}" y1="${y(0)}" y2="${y(0)}" stroke="var(--axis)"/>${marks}${ticks}${hits}</svg>`;
 }
 
