@@ -111,7 +111,7 @@ So a Finnhub date one day before the pattern is treated as a projection: the est
 
 ### A whole-market screen in about 260 requests
 
-The SEC's "frames" endpoint returns one figure, such as revenue for calendar 2025, for every filer at once. About 260 of those, counting a few lookups to check doubtful figures, calls (each metric's alternative tags, for four years and two balance-sheet dates) give the screen about 4,600 companies in roughly 15 seconds, within the SEC's limit of 10 a second, and the server keeps the result for 12 hours. The browser does the filtering, so changing a filter is instant. There's no free bulk price feed, so prices are fetched only for the 50 rows on screen.
+The SEC's "frames" endpoint returns one figure, such as revenue for calendar 2025, for every filer at once. About 160 of those calls (each metric's alternative tags, for four years and two balance-sheet dates), plus about 100 lookups to check doubtful profits, give the screen about 4,600 companies in roughly 30 seconds, within the SEC's limit of 10 a second, and the server keeps the result for 12 hours. The browser does the filtering, so changing a filter is instant. There's no free bulk price feed, so prices are fetched only for the 50 rows on screen.
 
 ### Checking the numbers against each other
 

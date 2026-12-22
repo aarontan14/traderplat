@@ -1560,6 +1560,15 @@ def test_no_pe_when_profit_and_earnings_per_share_disagree_on_the_sign():
     assert summary(price=2.85, shares=15e6, ttm={"net_income": -83e6, "eps": 3.85}, cash=0, debt=0, equity=0, growth={})["pe"] is None
 
 
+def test_loans_under_another_tag_between_annual_reports_are_the_debt():
+    from edgar import balance_at
+    usd = lambda *rows: {"units": {"USD": [{"end": e, "val": v} for e, v in rows]}}
+    gaap = lambda notes: {"LongTermDebt": usd(("2025-12-31", 1600)), "NotesPayable": usd(("2026-09-30", notes)),
+                          "CashAndCashEquivalentsAtCarryingValue": usd(("2026-09-30", 90))}
+    assert balance_at(gaap(1544), "2026-09-30") == (90, 1544)  # LGI Homes
+    assert balance_at(gaap(20), "2026-09-30") == (90, None)    # a small loan isn't all of it
+
+
 # --- Watchlists ---
 
 def test_clean_watchlists_tidies_tickers_and_names():

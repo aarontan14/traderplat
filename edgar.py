@@ -311,6 +311,8 @@ def balance_at(gaap: dict, on: str) -> tuple[float | None, float | None]:
     filed = [(f["end"], f["val"]) for t in LONG_DEBT_TAGS for f in gaap.get(t, {}).get("units", {}).get("USD", []) if since <= f["end"] <= on]
     if filed and not any(v for end, v in filed if end == max(filed)[0]):
         interest = 0  # its latest figure is zero: paid off (SanDisk)
+    elif filed and (_on(gaap, on)("NotesPayable") or 0) > 0.5 * max(filed)[1]:
+        interest = 0  # the same loans under another tag between annual reports (LGI Homes), so they're the debt
     else:
         interest = float("inf") if past_year(LONG_DEBT_TAGS) else max(past_year(INTEREST_TAGS), default=0)
     return cash_and_debt(_on(gaap, on), interest)
