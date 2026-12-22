@@ -50,7 +50,7 @@
 <body>
 <main>
   <h1>Screener</h1>
-  <p class="sub">Every US company that files a 10-K, filtered on its latest full year. Figures from SEC filings;
+  <p class="sub">About 4,600 US companies that file a 10-K, filtered on its latest full year. Figures from SEC filings;
     prices from Yahoo Finance for the top 50 rows only. Not investment advice.</p>
   <nav><a href="/insights">Insights</a><a class="on" href="/screener">Screener</a><a href="/earnings">Earnings</a><a href="/stock">Analysis</a><a href="/compare">Compare</a><a href="/">Valuation (DCF)</a></nav>
   <div class="filters" id="filters">
@@ -61,7 +61,7 @@
     <label>Net cash at least ($B)<input data-key="net_cash" data-scale="1e9" type="number" step="any"></label>
     <button id="reset" type="button">Clear filters</button>
   </div>
-  <p class="count" id="count">Loading every 10-K filer from SEC EDGAR (about 10 seconds the first time)…</p>
+  <p class="count" id="count">Loading every 10-K filer from SEC EDGAR (about 30 seconds the first time)…</p>
   <div class="wrap"><table>
     <thead><tr id="head"></tr></thead>
     <tbody id="rows"></tbody>
@@ -156,7 +156,9 @@ document.getElementById("reset").addEventListener("click", () => {
     `investments minus long-term debt and commercial paper, from balance sheets up to Q${q[2]} ${q[1]}. ` +
     `Free cash flow is operating cash flow minus capital spending; for banks and insurers it means little. ` +
     `Market cap, P/E and FCF yield need a price, so only the top ${TOP} rows have them, and companies without a ` +
-    `recent share count on their filing cover have none.`;
+    `recent share count on their filing cover have none. SEC data collected ` +
+    `${new Date(body.updated * 1000).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}` +
+    (body.refreshing ? "; a newer set is being collected now, so reload in a minute." : ".");
   render();
 })();
 </script>

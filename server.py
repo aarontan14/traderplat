@@ -24,6 +24,7 @@ from stock import analyse_stock, series
 from screener import PREFERRED, fetch_screen
 import overviews
 import watchlist
+from saved_screen import SavedScreen
 from insiders import insider_trades
 from concurrent.futures import ThreadPoolExecutor
 
@@ -38,8 +39,7 @@ _submissions: dict[str, tuple[float, tuple]] = {}  # ticker -> (fetched at, fili
 _quotes: dict[str, tuple[float, float, str]] = {}  # ticker -> (fetched at, price, as-of); slider moves reuse it
 _screen_quotes: dict[str, tuple[float, float, str, list]] = {}  # the same with the past year's splits, for the screener
 _candles: dict[str, tuple[float, list]] = {}  # ticker -> (fetched at, daily candles); 15 minutes
-_screen: list = []  # [fetched at, result]: the whole-market screen, rebuilt every 12 hours
-_screen_lock = threading.Lock()
+_screen = SavedScreen()
 _markets: dict[str, tuple[float, dict | None]] = {}  # ticker -> (fetched at, CAPM inputs or None if unavailable)
 
 
@@ -303,14 +303,11 @@ def handle_insiders(query: str, subs=fetch_submissions) -> tuple[int, dict]:
         return 502, {"error": "Couldn't reach SEC EDGAR. Try again in a minute."}
 
 
-def handle_screen(fetch=fetch_screen) -> tuple[int, dict]:
-    with _screen_lock:  # ~260 SEC requests; one build at a time
-        if not _screen or time.monotonic() - _screen[0] > 12 * 3600:
-            try:
-                _screen[:] = [time.monotonic(), fetch()]
-            except requests.RequestException:
-                return 502, {"error": "Couldn't reach SEC EDGAR. Try again in a minute."}
-    return 200, _screen[1]
+def handle_screen(fetch=fetch_screen, saved=_screen) -> tuple[int, dict]:
+    try:
+        return 200, saved.get(fetch)
+    except requests.RequestException:
+        return 502, {"error": "Couldn't reach SEC EDGAR. Try again in a minute."}
 
 
 def handle_prices(query: str, quote=fetch_quote) -> tuple[int, dict]:

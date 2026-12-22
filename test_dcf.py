@@ -1669,6 +1669,38 @@ def test_loans_under_another_tag_between_annual_reports_are_the_debt():
     assert balance_at(gaap(20), "2026-09-30") == (90, None)    # a small loan isn't all of it
 
 
+def test_the_screen_is_saved_and_refreshed_in_the_background(tmp_path):
+    import requests
+    from saved_screen import SavedScreen
+    now, queued, built = [1000.0], [], []
+    def build():
+        built.append(1)
+        return {"rows": [{"ticker": f"V{len(built)}"}], "balance_date": "CY2026Q3I"}
+    def offline():
+        raise requests.ConnectionError("offline")
+    start = lambda version="a": SavedScreen(tmp_path / "screen.json", version, lambda: now[0], queued.append)
+    shown = lambda s, b=build: s.get(b)["rows"][0]["ticker"]
+    with pytest.raises(requests.ConnectionError):
+        start().get(offline)  # nothing saved to fall back on
+    assert shown(start()) == "V1"
+    s = start()  # a restart
+    assert shown(s, offline) == "V1" and s.get(offline)["updated"] == 1000
+    now[0] += 13 * 3600
+    assert shown(s) == "V1" and s.get(build)["refreshing"] and len(queued) == 1  # shown at once; one refresh, not two
+    queued.pop()()
+    assert shown(s) == "V2" and not s.get(build)["refreshing"] and shown(start(), offline) == "V2"
+    now[0] += 13 * 3600
+    s.get(offline); queued.pop()()  # a failed refresh leaves the old one up, and is tried again
+    assert shown(s) == "V2" and len(queued) == 1
+    now[0] += 8 * 86400
+    assert shown(start(), offline) == "V2" and shown(start()) == "V3"  # over a week old: a new one first, if possible
+    now[0] -= 86400
+    assert shown(start()) == "V4"  # saved "in the future": the clock was put back
+    assert shown(start("b")) == "V5"  # other code
+    (tmp_path / "screen.json").write_text("{")
+    assert shown(start("b")) == "V6"
+
+
 # --- Watchlists ---
 
 def test_clean_watchlists_tidies_tickers_and_names():

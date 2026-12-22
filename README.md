@@ -113,7 +113,7 @@ So a Finnhub date one day before the pattern is treated as a projection: the est
 
 ### A whole-market screen in about 260 requests
 
-The SEC's "frames" endpoint returns one figure, such as revenue for calendar 2025, for every filer at once. About 160 of those calls (each metric's alternative tags, for four years and two balance-sheet dates), plus about 100 lookups to check doubtful profits, give the screen about 4,600 companies in roughly 30 seconds, within the SEC's limit of 10 a second, and the server keeps the result for 12 hours. The browser does the filtering, so changing a filter is instant. There's no free bulk price feed, so prices are fetched only for the 50 rows on screen.
+The SEC's "frames" endpoint returns one figure, such as revenue for calendar 2025, for every filer at once. About 160 of those calls (each metric's alternative tags, for four years and two balance-sheet dates), plus about 100 lookups to check doubtful profits, give the screen about 4,600 companies in roughly 30 seconds, within the SEC's limit of 10 a second, and the result is saved in `screen.json` (not in Git), so a restart shows it at once. After 12 hours it's still shown while a new one is built in the background. A change to the code that works out the figures discards it. The browser does the filtering, so changing a filter is instant. There's no free bulk price feed, so prices are fetched only for the 50 rows on screen.
 
 ### Checking the numbers against each other
 
@@ -183,6 +183,7 @@ Watchlists live in `watchlists.json` beside the app, not in the browser. They su
 | `edgar.py` | SEC EDGAR: ticker lookup, financial facts, filing lists, cash and debt |
 | `stock.py` | Quarterly, trailing and annual series, and the ratio summary |
 | `screener.py` | Whole-market screen from SEC frames |
+| `saved_screen.py` | The screen saved to disk and refreshed in the background |
 | `insiders.py` | Insider purchases and sales from Form 4 filings |
 | `overviews.py` | AI overviews saved to disk |
 | `watchlist.py` | Saved watchlists: checks and the `watchlists.json` file |
