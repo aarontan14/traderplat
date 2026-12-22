@@ -359,7 +359,7 @@ function drawTable() {
 const esc = t => t.replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
 async function loadBrief(ticker, mine) {
   for (const id of ["overview", "bull", "bear", "brief-quotes"]) $(id).innerHTML = "";
-  $("brief-meta").textContent = "Reading the latest 10-K… this takes up to a minute the first time.";
+  $("brief-meta").textContent = "Reading the latest 10-K… this takes up to a minute if there's no saved overview.";
   try {
     const r = await fetch("/api/brief?" + new URLSearchParams({ ticker }));
     const d = await r.json();
@@ -369,7 +369,8 @@ async function loadBrief(ticker, mine) {
     const show = parts => parts.map(p => esc(p.text) + p.quotes.map(q => `<sup>[${quotes.push(q)}]</sup>`).join("")).join("");
     $("overview").innerHTML = show(d.overview); $("bull").innerHTML = show(d.bull); $("bear").innerHTML = show(d.bear);
     $("brief-quotes").innerHTML = quotes.map(q => `<li>&ldquo;${esc(q)}&rdquo;</li>`).join("");
-    $("brief-meta").innerHTML = `Written by ${d.provider === "gemini" ? "Gemini" : "Claude"} from <a href="${esc(d.url)}" target="_blank" rel="noopener">${esc(d.name)}'s 10-K filed ${d.filed}</a>. Numbered quotes below are the passages each claim rests on.`;
+    $("brief-meta").innerHTML = `Written by ${d.provider === "gemini" ? "Gemini" : "Claude"} from <a href="${esc(d.url)}" target="_blank" rel="noopener">${esc(d.name)}'s 10-K filed ${d.filed}</a>. Numbered quotes below are the passages each claim rests on.` +
+      (d.note ? `<br>${esc(d.note)}` : "");
   } catch {
     if (mine === seq) $("brief-meta").textContent = "Couldn't reach the local server.";
   }

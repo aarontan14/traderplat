@@ -1,4 +1,6 @@
 """Local web page for the scenario DCF.  Run: python server.py, then open http://localhost:8000"""
+import importlib
+import importlib.util
 import json
 import math
 import os
@@ -15,17 +17,21 @@ from google.genai import errors as gemini_errors
 
 from edgar import fetch_facts
 from price import fetch_daily, fetch_price, fetch_weekly_closes
-from filing import ask, brief, latest_10k
+from filing import ask, brief, brief_version, find_10k, latest_10k
 from main import analyse, market_inputs
 from earnings import fetch_calendar, from_calendar, next_report, report_dates, with_results
 from edgar import fetch_submissions
 from stock import analyse_stock, series
 from screener import fetch_screen
+import overviews
 import watchlist
 from insiders import insider_trades
 from concurrent.futures import ThreadPoolExecutor
 
 PAGE = Path(__file__).with_name("index.html")
+# Gemini's SDK lets timeouts through as its HTTP library's own errors, and uses httpx or its fork httpx2,
+# whichever is installed.
+AI_CONNECTION_ERRORS = tuple(importlib.import_module(m).HTTPError for m in ("httpx", "httpx2") if importlib.util.find_spec(m))
 _cache: dict[str, tuple[str, dict]] = {}  # ticker -> (name, facts); EDGAR data changes quarterly
 _calendar: list = []  # [fetched at, {symbol: entry}, note]: one Finnhub pass for every company, kept 6 hours
 _calendar_lock = threading.Lock()  # the page loads companies in parallel; only one request may fetch the calendar
@@ -105,6 +111,8 @@ def _with_filing(ticker: str, fetch, work) -> tuple[int, dict]:
         return 400, {"error": str(e)}
     except requests.RequestException:
         return 502, {"error": "Couldn't reach SEC EDGAR. Try again in a minute."}
+    except (*AI_CONNECTION_ERRORS, json.JSONDecodeError):  # a long Gemini answer can be cut off mid-JSON
+        return 502, {"error": "The AI service timed out or sent an unusable answer. Try again in a minute."}
     except (anthropic.AuthenticationError, TypeError) as e:
         if isinstance(e, TypeError) and "authentication" not in str(e):  # the SDK's no-credentials error is a TypeError
             raise
@@ -119,20 +127,37 @@ def _with_filing(ticker: str, fetch, work) -> tuple[int, dict]:
         return 502, {"error": f"Gemini API error: {e.message}"}
 
 
-_briefs: dict[str, dict] = {}  # ticker -> overview/bull/bear; a brief costs ~$0.30, so write each once per server run
+_briefs: dict[str, dict] = {}  # ticker -> {"version", "body"}, as in overviews.py
 
 
-def handle_brief(query: str, fetch=latest_10k, write=brief) -> tuple[int, dict]:
-    """Overview, bull case and bear case from the ticker's latest 10-K, with quotes."""
+def handle_brief(query: str, fetch=latest_10k, write=brief, subs=fetch_submissions, version=brief_version,
+                 folder=overviews.FOLDER) -> tuple[int, dict]:
+    """Overview, bull case and bear case from the ticker's latest 10-K, with quotes. A brief costs up to ~$0.30, so
+    it's saved and written again only for a newer 10-K, or a different model or prompt. If that fails, the saved
+    one is shown with a note saying why."""
     ticker = parse_qs(query).get("ticker", [""])[0].strip().upper()
-    if not ticker:
+    if not watchlist.TICKER.fullmatch(ticker):  # it becomes part of a file name
         return 400, {"error": "Enter a ticker."}
-    if ticker not in _briefs:
+    saved, current = _briefs.get(ticker) or overviews.load(ticker, folder), version()
+    try:
+        url = find_10k(*_recent_filings(ticker, subs))["url"]
+    except SystemExit as e:
+        status, body = 400, {"error": str(e)}
+    except requests.RequestException:
+        status, body = 502, {"error": "Couldn't reach SEC EDGAR. Try again in a minute."}
+    else:
+        if saved and saved["version"] == current and saved["body"]["url"] == url:
+            _briefs[ticker] = saved
+            return 200, saved["body"]
+        if _filings.get(ticker, {}).get("url") != url:
+            _filings.pop(ticker, None)  # a newer 10-K came out since this one was downloaded
         status, body = _with_filing(ticker, fetch, write)
-        if status != 200:
-            return status, body
-        _briefs[ticker] = body
-    return 200, _briefs[ticker]
+    if status == 200:
+        _briefs[ticker] = {"version": current, "body": body}
+        overviews.save(ticker, _briefs[ticker], folder)
+    elif saved:
+        return 200, {**saved["body"], "note": f"This is a saved overview. An up-to-date one couldn't be written: {body['error']}"}
+    return status, body
 
 
 def handle_stock(query: str, fetch=fetch_facts, quote=fetch_price, closes=fetch_weekly_closes) -> tuple[int, dict]:

@@ -92,6 +92,10 @@ The SEC's "frames" endpoint returns one figure, such as revenue for calendar 202
 
 The server is Python's built-in `http.server` with one handler per page, and each page is a single HTML file with no build step. For a personal tool with a handful of routes, that's less to install and less to break.
 
+### AI overviews saved to disk
+
+An overview takes up to a minute and, with Claude, about $0.30, so each one is saved in `overviews/` (not in Git) and survives a restart. Checking whether it's current needs only the company's filing list, not the 10-K itself. It's written again when a new 10-K is filed, or when the model or prompt changes. If that fails, because there's no key or the free tier is used up, the saved overview is shown with a note saying why. An overview with a missing section isn't saved. To have one rewritten, delete its file and restart the server.
+
 ### Insider trades from Form 4
 
 Each Form 4 is a small XML file, read once and kept until the server restarts. Only purchases and sales (codes P and S) are listed. Most other lines are stock grants, option exercises and shares withheld for tax, which say little about what the person thinks of the price, so they're only counted. The many price lines of one order are added into one row per day and share class, with the average price. A trade whose price is only in a footnote shows no value, and the page says it's left out of the totals. Form 4s that the company filed about *other* companies' shares are skipped.
@@ -121,6 +125,7 @@ Watchlists live in `watchlists.json` beside the app, not in the browser. They su
 | `stock.py` | Quarterly, trailing and annual series, and the ratio summary |
 | `screener.py` | Whole-market screen from SEC frames |
 | `insiders.py` | Insider purchases and sales from Form 4 filings |
+| `overviews.py` | AI overviews saved to disk |
 | `watchlist.py` | Saved watchlists: checks and the `watchlists.json` file |
 | `earnings.py` | Release dates from 8-Ks, next-date estimates, Finnhub calendar |
 | `filing.py` | 10-K download and text extraction, AI questions and overviews, quote checking |
