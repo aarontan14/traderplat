@@ -107,7 +107,7 @@ def _yoy(quarterly: dict[str, float]) -> float | None:
     return quarterly[last] / quarterly[prior[-1]] - 1
 
 
-def summary(price: float, shares: float | None, ttm: dict, cash: float, debt: float, equity: float,
+def summary(price: float, shares: float | None, ttm: dict, cash: float | None, debt: float | None, equity: float,
             growth: dict) -> dict:
     """Valuation, cash-flow, margin, balance-sheet and dividend ratios. None where an input is missing."""
     div = lambda a, b: a / b if a is not None and b else None
@@ -118,7 +118,7 @@ def summary(price: float, shares: float | None, ttm: dict, cash: float, debt: fl
         "market_cap": mcap,
         "pe": div(price, ttm.get("eps")) if (ttm.get("eps") or 0) > 0 else None,
         "ps": div(mcap, ttm.get("revenue")),
-        "ev_ebitda": div(mcap + debt - cash, ebitda) if mcap and (ebitda or 0) > 0 else None,
+        "ev_ebitda": div(mcap + debt - cash, ebitda) if mcap and cash is not None and (ebitda or 0) > 0 else None,
         "pb": div(mcap, equity) if equity > 0 else None,
         "fcf_yield": div(fcf, mcap),
         "fcf_after_sbc_yield": div(fcf - sbc, mcap) if fcf is not None and sbc is not None else None,
@@ -127,7 +127,7 @@ def summary(price: float, shares: float | None, ttm: dict, cash: float, debt: fl
         "net_margin": div(ttm.get("net_income"), ttm.get("revenue")),
         "revenue_growth": growth.get("revenue"),
         "earnings_growth": growth.get("net_income"),
-        "cash": cash, "debt": debt, "net_cash": cash - debt,
+        "cash": cash, "debt": debt, "net_cash": cash - debt if cash is not None else None,
         "dividend_yield": div(ttm.get("dps"), price),
         "payout": div(ttm.get("dividends_paid"), ttm.get("net_income")) if (ttm.get("net_income") or 0) > 0 else None,
     }
@@ -139,7 +139,7 @@ def analyse_stock(name: str, facts: dict, price: float, closes: dict[str, float]
     gaap = facts["us-gaap"]
     latest_ttm = {m: v["ttm"][max(v["ttm"])] for m, v in s.items() if v["ttm"]}
     on = max(s["cash"]["quarterly"], default=None)
-    cash, debt = balance_at(gaap, on) if on else (0.0, 0.0)
+    cash, debt = balance_at(gaap, on) if on else (None, None)  # banks report cash under other tags: unknown, not zero
     equity = _at(gaap, "StockholdersEquity", on) if on else 0.0
     # Only a recent cover-page count: Visa's last undivided one is from 2010 (it now reports per share class).
     ref = on or max((e for v in s.values() for e in v["annual"]), default=None)

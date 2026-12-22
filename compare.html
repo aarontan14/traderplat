@@ -1,0 +1,216 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Compare</title>
+<style>
+  :root {
+    --page: #f9f9f9; --surface: #ffffff; --ink: #191919; --ink-2: #666666;
+    --grid: #e7e7e7; --axis: #c2c2c2; --border: rgba(11,11,11,0.10); --accent: #2370cd; --bad: #d03b3b;
+    --s1: #257de0; --s2: #f47230; --s3: #00b894; --s4: #f2a600;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --page: #0b0b0b; --surface: #191919; --ink: #efefef; --ink-2: #9c9c9c;
+      --grid: #303030; --axis: #474747; --border: rgba(255,255,255,0.10); --accent: #519ced; --bad: #eb6263;
+      --s1: #338ced; --s2: #e76624; --s3: #00a888; --s4: #d28e05;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--page); color: var(--ink);
+         font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  main { max-width: 1200px; margin: 0 auto; padding: 24px 20px 48px; }
+  h1 { font-size: 20px; margin: 0 0 4px; }
+  h2 { font-size: 13px; margin: 0; }
+  nav { display: flex; flex-wrap: wrap; gap: 4px 16px; margin-bottom: 16px; font-size: 13px; }
+  nav a { color: var(--ink-2); text-decoration: none; padding-bottom: 4px; }
+  nav a.on { color: var(--ink); font-weight: 600; border-bottom: 2px solid var(--accent); }
+  .sub { color: var(--ink-2); margin: 0 0 16px; }
+  .card { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 14px; margin-bottom: 12px; }
+  form { display: flex; gap: 8px; margin-bottom: 16px; }
+  input { font: inherit; color: var(--ink); background: var(--surface); border: 1px solid var(--border);
+          border-radius: 6px; padding: 7px 9px; width: 260px; min-width: 0; text-transform: uppercase; }
+  input::placeholder { text-transform: none; }
+  button { font: inherit; font-weight: 600; color: #fff; background: var(--accent); border: 0;
+           border-radius: 6px; padding: 8px 16px; cursor: pointer; }
+  .error { color: var(--bad); }
+  .meta { color: var(--ink-2); font-size: 12px; }
+  .head { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
+  .toggle { display: inline-flex; border: 1px solid var(--border); border-radius: 8px; padding: 3px; }
+  .toggle button { background: none; color: var(--ink-2); font-weight: 500; padding: 4px 12px; }
+  .toggle button[aria-pressed=true] { background: var(--accent); color: #fff; }
+  .key { display: flex; flex-wrap: wrap; gap: 4px 16px; margin: 6px 0; font-size: 12px; font-variant-numeric: tabular-nums; }
+  i.dot { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 6px; }
+  svg { display: block; width: 100%; height: 260px; }
+  svg text { fill: var(--ink-2); font-size: 11px; }
+  .scroll { overflow-x: auto; padding: 0; }
+  table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; }
+  th, td { padding: 7px 14px; text-align: right; white-space: nowrap; border-bottom: 1px solid var(--border); }
+  tr:last-child > * { border-bottom: 0; }
+  tbody th { font-weight: 400; color: var(--ink-2); }
+  tr > :first-child { text-align: left; position: sticky; left: 0; background: var(--surface); }
+  thead th { vertical-align: top; }
+  thead a { color: inherit; }
+  thead .meta { font-weight: 400; max-width: 180px; overflow: hidden; text-overflow: ellipsis; margin-left: auto; }
+  tr.group th { color: var(--ink); font-weight: 600; padding-top: 16px; }
+  .tip { position: fixed; pointer-events: none; background: var(--ink); color: var(--surface); padding: 6px 8px;
+         border-radius: 6px; font-size: 12px; display: none; white-space: pre; font-variant-numeric: tabular-nums; }
+  @media (max-width: 560px) {
+    th, td { padding: 7px 8px; font-size: 12px; } thead .meta { max-width: 90px; }
+    tbody tr:not(.group) > th { white-space: normal; min-width: 92px; }
+  }
+</style>
+</head>
+<body>
+<main>
+  <h1>Compare</h1>
+  <p class="sub">Up to four companies side by side. Financials from SEC filings, prices from Yahoo Finance. Not investment advice.</p>
+  <nav><a href="/insights">Insights</a><a href="/screener">Screener</a><a href="/earnings">Earnings</a><a href="/stock">Analysis</a><a class="on" href="/compare">Compare</a><a href="/">Valuation (DCF)</a></nav>
+  <form id="form"><input name="tickers" aria-label="Tickers, up to four" placeholder="e.g. KO, PEP" autocomplete="off" required><button>Compare</button></form>
+  <p class="error" id="error" role="alert"></p>
+  <p class="meta" id="loading" hidden>Loading…</p>
+  <div id="results" hidden>
+    <div class="card">
+      <div class="head"><h2>Total return, dividends included</h2>
+        <div class="toggle" id="range"><button type="button" data-weeks="26">6M</button><button type="button" data-weeks="52" aria-pressed="true">1Y</button><button type="button" data-weeks="104">2Y</button></div></div>
+      <div class="key" id="key"></div>
+      <svg id="chart" role="img"></svg>
+      <div class="meta" id="chart-note"></div>
+    </div>
+    <div class="card scroll"><table id="table"></table></div>
+    <p class="meta">Ratios use the last four reported quarters. Fiscal quarters end on different dates, so check the row that says when. The DCF estimate leans cautious; open Valuation for its assumptions.</p>
+  </div>
+</main>
+<div class="tip" id="tip"></div>
+<script>
+const $ = id => document.getElementById(id), MAX = 4;
+const esc = s => String(s).replace(/[&<>"]/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
+const pct = v => v == null ? "—" : (v < 0 ? "−" : "") + Math.abs(v * 100).toFixed(1) + "%";
+const signed = v => (v > 0 ? "+" : "") + pct(v);
+const times = v => v == null || v <= 0 ? "—" : v.toFixed(1) + "×";
+const usd = v => v == null ? "—" : "$" + Math.round(v).toLocaleString();
+const big = v => v == null ? "—" : (v < 0 ? "−$" : "$") + (Math.abs(v) >= 1e12 ? (Math.abs(v) / 1e12).toFixed(2) + "T" : (Math.abs(v) / 1e9).toFixed(1) + "B");
+const colour = i => `var(--s${i + 1})`;  // by the order typed, the same in the chart and the table
+let companies = [], weeks = 52, seq = 0;
+
+const ROWS = [
+  ["Price", d => "$" + d.price.toFixed(2)],
+  ["Market cap", d => big(d.summary.market_cap)],
+  ["Latest quarter ended", d => d.balance_date ?? "—"],
+  ["Valuation"],
+  ["P/E", d => times(d.summary.pe)], ["Price / sales", d => times(d.summary.ps)],
+  ["EV / EBITDA", d => times(d.summary.ev_ebitda)], ["Price / book", d => times(d.summary.pb)],
+  ["FCF yield", d => pct(d.summary.fcf_yield)], ["FCF yield after stock comp", d => pct(d.summary.fcf_after_sbc_yield)],
+  ["DCF estimate", d => d.dcf ? `${usd(d.dcf.scenarios[1].value)} (${signed(d.dcf.scenarios[1].value / d.price - 1)})` : "—"],
+  ["DCF bear to bull", d => d.dcf ? `${usd(d.dcf.scenarios[0].value)} to ${usd(d.dcf.scenarios[2].value)}` : "—"],
+  ["Growth, latest quarter on a year earlier"],
+  ["Revenue", d => pct(d.summary.revenue_growth)], ["Earnings", d => pct(d.summary.earnings_growth)],
+  ["Profitability"],
+  ["Operating margin", d => pct(d.summary.operating_margin)], ["Net margin", d => pct(d.summary.net_margin)],
+  ["Balance sheet and dividend"],
+  ["Cash & investments", d => big(d.summary.cash)], ["Debt", d => big(d.summary.debt)], ["Net cash", d => big(d.summary.net_cash)],
+  ["Dividend yield", d => pct(d.summary.dividend_yield)], ["Payout ratio", d => pct(d.summary.payout)],
+];
+
+const get = async url => { const r = await fetch(url), d = await r.json(); if (!r.ok) throw new Error(d.error); return d; };
+
+async function one(t) {
+  try {
+    const d = await get("/api/stock?ticker=" + encodeURIComponent(t));
+    // Some companies can't be valued (banks, negative cash flow); their row is a dash and the rest still shows.
+    d.dcf = await get(`/api/dcf?ticker=${encodeURIComponent(t)}&price=${d.price}`).catch(() => null);
+    return {t, ...d};
+  } catch (e) { return {t, error: e.message}; }
+}
+
+async function compare() {
+  const tickers = [...new Set($("form").tickers.value.toUpperCase().replaceAll(".", "-").split(/[\s,]+/).filter(Boolean))];
+  $("error").textContent = "";
+  if (!tickers.length) return;
+  if (tickers.length > MAX) { $("error").textContent = `At most ${MAX} companies at a time.`; return; }
+  const mine = ++seq;
+  history.replaceState(null, "", "/compare?tickers=" + encodeURIComponent(tickers.join(",")));
+  $("results").hidden = true; $("loading").hidden = false;
+  const got = await Promise.all(tickers.map(one));
+  if (mine !== seq) return;  // another comparison was started meanwhile
+  $("loading").hidden = true;
+  $("error").textContent = got.filter(d => d.error).map(d => `${d.t}: ${d.error}`).join(" ");
+  companies = got.filter(d => !d.error);
+  if (!companies.length) return;
+  $("results").hidden = false;
+  drawTable(); drawChart();
+}
+
+function drawTable() {
+  $("table").innerHTML = `<thead><tr><th></th>${companies.map((d, i) => `<th><i class="dot" style="background:${colour(i)}"></i><a
+      href="/stock?ticker=${encodeURIComponent(d.t)}">${esc(d.t)}</a><div class="meta" title="${esc(d.name)}">${esc(d.name)}</div></th>`).join("")}</tr></thead><tbody>` +
+    ROWS.map(([label, f]) => f ? `<tr><th scope="row">${label}</th>${companies.map(d => `<td>${f(d)}</td>`).join("")}</tr>`
+      : `<tr class="group"><th scope="rowgroup" colspan="${companies.length + 1}">${label}</th></tr>`).join("") + "</tbody>";
+}
+
+function drawChart() {
+  // Prices of different sizes can't share an axis, so each line is the change since the same first week. Only weeks
+  // every company has are used: a recent listing shortens all the lines rather than starting later at 0%.
+  const shared = Object.keys(companies[0].closes).filter(d => companies.every(c => d in c.closes)).sort();
+  const dates = shared.slice(-weeks - 1), svg = $("chart");
+  svg.innerHTML = ""; $("key").innerHTML = ""; svg.onmousemove = svg.onmouseleave = null;
+  if (dates.length < 2) { $("chart-note").textContent = "Not enough shared price history to draw a chart."; return; }
+  const lines = companies.map(c => dates.map(d => c.closes[d] / c.closes[dates[0]] - 1));
+  $("chart-note").textContent = `Weekly, since ${dates[0]}.` +
+    (dates.length < weeks - 2 ? " Shorter than the range picked, because one of these companies has less price history." : "");
+  $("key").innerHTML = companies.map((c, i) => `<span><i class="dot" style="background:${colour(i)}"></i>${esc(c.t)} <b>${signed(lines[i].at(-1))}</b></span>`).join("");
+  svg.setAttribute("aria-label", companies.map((c, i) => `${c.t} ${signed(lines[i].at(-1))}`).join(", ") + ` since ${dates[0]}`);
+
+  const W = svg.clientWidth, H = 260, L = 46, R = 56, T = 10, B = 24, all = lines.flat();
+  const span = Math.max(...all, 0) - Math.min(...all, 0) || 0.01;
+  const step = [0.01, 0.02, 0.05, 0.1, 0.2, 0.25, 0.5, 1, 2, 5, 10, 20, 50].find(s => span / s <= 6) ?? 100;
+  const lo = Math.floor(Math.min(...all, 0) / step) * step, hi = Math.ceil(Math.max(...all, 0) / step) * step;
+  const x = i => L + i / (dates.length - 1) * (W - L - R), y = v => T + (hi - v) / (hi - lo) * (H - T - B);
+  let out = "";
+  for (let k = Math.round(lo / step); k <= Math.round(hi / step); k++) {
+    const v = k * step;
+    out += `<line x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}" stroke="var(--${k ? "grid" : "axis"})"/>
+      <text x="${L - 6}" y="${y(v) + 4}" text-anchor="end">${v < 0 ? "−" : ""}${Math.round(Math.abs(v) * 100)}%</text>`;
+  }
+  const ticks = W < 500 ? 3 : 6;
+  for (let k = 0; k < ticks; k++) {
+    const i = Math.round(k / (ticks - 1) * (dates.length - 1));
+    out += `<text x="${x(i)}" y="${H - 6}" text-anchor="middle">${new Date(dates[i]).toLocaleDateString("en", {month: "short", year: "2-digit", timeZone: "UTC"})}</text>`;
+  }
+  lines.forEach((v, c) => out += `<path d="${v.map((p, i) => `${i ? "L" : "M"}${x(i).toFixed(1)},${y(p).toFixed(1)}`).join("")}"
+    fill="none" stroke="${colour(c)}" stroke-width="2" stroke-linejoin="round"/>`);
+  // Name each line at its end, moved apart where they'd overlap.
+  const ends = lines.map((v, c) => ({c, y: y(v.at(-1))})).sort((a, b) => a.y - b.y);
+  ends.forEach((e, k) => { if (k) e.y = Math.max(e.y, ends[k - 1].y + 13); });
+  const over = ends.at(-1).y - (H - B);
+  if (over > 0) ends.forEach(e => e.y -= over);
+  out += ends.map(e => `<text x="${W - R + 6}" y="${e.y + 4}" style="fill:var(--ink)">${esc(companies[e.c].t)}</text>`).join("");
+  svg.innerHTML = out + `<g id="cross" style="display:none"><line y1="${T}" y2="${H - B}" stroke="var(--axis)"/>` +
+    lines.map((_, c) => `<circle r="4" fill="${colour(c)}" stroke="var(--surface)" stroke-width="2"/>`).join("") + "</g>";
+
+  const cross = $("cross"), tip = $("tip");
+  svg.onmousemove = e => {
+    const i = Math.max(0, Math.min(dates.length - 1, Math.round((e.clientX - svg.getBoundingClientRect().left - L) / (W - L - R) * (dates.length - 1))));
+    cross.style.display = ""; tip.style.display = "block";
+    cross.firstChild.setAttribute("x1", x(i)); cross.firstChild.setAttribute("x2", x(i));
+    cross.querySelectorAll("circle").forEach((dot, c) => { dot.setAttribute("cx", x(i)); dot.setAttribute("cy", y(lines[c][i])); });
+    tip.textContent = `Week of ${dates[i]}\n` + companies.map((c, k) => `${c.t}  ${signed(lines[k][i])}`).join("\n");
+    tip.style.left = Math.min(e.clientX + 12, innerWidth - tip.offsetWidth - 8) + "px"; tip.style.top = e.clientY + 12 + "px";
+  };
+  svg.onmouseleave = () => { cross.style.display = tip.style.display = "none"; };
+}
+
+$("range").onclick = e => {
+  if (!e.target.dataset.weeks) return;
+  weeks = +e.target.dataset.weeks;
+  for (const b of $("range").children) b.setAttribute("aria-pressed", b === e.target);
+  drawChart();
+};
+addEventListener("resize", () => { if (!$("results").hidden) drawChart(); });
+$("form").onsubmit = e => { e.preventDefault(); compare(); };
+$("form").tickers.value = (new URLSearchParams(location.search).get("tickers") || "KO, PEP").replaceAll(",", ", ").replace(/ +/g, " ");
+compare();
+</script>
+</body>
+</html>

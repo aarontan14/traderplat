@@ -381,6 +381,8 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, "application/json", (PAGE.parent / "themes.json").read_bytes())
         elif url.path == "/insights":
             self._send(200, "text/html; charset=utf-8", (PAGE.parent / "insights.html").read_bytes())
+        elif url.path == "/compare":
+            self._send(200, "text/html; charset=utf-8", (PAGE.parent / "compare.html").read_bytes())
         elif url.path == "/stock":
             self._send(200, "text/html; charset=utf-8", (PAGE.parent / "stock.html").read_bytes())
         elif url.path == "/api/ask":

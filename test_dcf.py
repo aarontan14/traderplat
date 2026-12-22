@@ -1113,6 +1113,39 @@ def test_market_wide_inputs_are_fetched_once_and_a_failure_is_soon_retried(monke
     assert server._market("NEW")["beta"] == 1.0
 
 
+def test_every_page_has_the_same_tabs_and_each_tab_opens():
+    import re
+    import threading
+    from http.server import ThreadingHTTPServer
+    from pathlib import Path
+    from server import Handler
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    session = requests.Session()
+    session.trust_env = False  # a proxy can't reach this machine's own port
+    try:
+        tabs = None
+        for path in ("/insights", "/screener", "/earnings", "/stock", "/compare", "/"):
+            page = session.get(f"http://127.0.0.1:{httpd.server_port}{path}", timeout=5)
+            nav = re.search(r"<nav>(.*?)</nav>", page.text).group(1)
+            found = re.findall(r'<a([^>]*) href="([^"]+)">([^<]+)</a>', nav)
+            assert page.status_code == 200 and [h for attrs, h, _ in found if 'class="on"' in attrs] == [path]
+            tabs = tabs or [(h, t) for _, h, t in found]
+            assert [(h, t) for _, h, t in found] == tabs and path in dict(tabs)
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+
+
+def test_missing_cash_and_debt_are_unknown_not_zero():
+    # JPMorgan reports cash under other tags; the page showed $0.0B of cash and of debt.
+    from stock import analyse_stock
+    facts = _facts()
+    facts["us-gaap"] = {k: v for k, v in facts["us-gaap"].items() if "Cash" not in k or "Activities" in k}
+    s = analyse_stock("Bank", facts, 50.0, {})["summary"]
+    assert (s["cash"], s["debt"], s["net_cash"], s["ev_ebitda"]) == (None,) * 4
+
+
 # --- Watchlists ---
 
 def test_clean_watchlists_tidies_tickers_and_names():

@@ -23,7 +23,7 @@
   main { max-width: 1200px; margin: 0 auto; padding: 24px 20px 48px; }
   h1 { font-size: 20px; margin: 0 0 4px; }
   h2 { font-size: 13px; margin: 0 0 8px; }
-  nav { display: flex; gap: 16px; margin-bottom: 16px; font-size: 13px; }
+  nav { display: flex; flex-wrap: wrap; gap: 4px 16px; margin-bottom: 16px; font-size: 13px; }
   nav a { color: var(--ink-2); text-decoration: none; padding-bottom: 4px; }
   nav a.on { color: var(--ink); font-weight: 600; border-bottom: 2px solid var(--accent); }
   .sub { color: var(--ink-2); margin: 0 0 16px; }
@@ -112,7 +112,7 @@
 <main>
   <h1>Stock analysis</h1>
   <p class="sub">Financials from SEC filings, prices from Yahoo Finance. Not investment advice.</p>
-  <nav><a href="/insights">Insights</a><a href="/screener">Screener</a><a href="/earnings">Earnings</a><a class="on" id="nav-stock" href="/stock">Analysis</a><a id="nav-dcf" href="/">Valuation (DCF)</a></nav>
+  <nav><a href="/insights">Insights</a><a href="/screener">Screener</a><a href="/earnings">Earnings</a><a class="on" id="nav-stock" href="/stock">Analysis</a><a id="nav-compare" href="/compare">Compare</a><a id="nav-dcf" href="/">Valuation (DCF)</a></nav>
   <form id="form"><input type="text" name="ticker" value="AAPL" aria-label="Ticker" required><button>Analyse</button></form>
   <p class="error" id="error" hidden></p>
   <div id="results" hidden>
@@ -201,6 +201,7 @@ async function load() {
   const ticker = form.ticker.value.trim().toUpperCase().replaceAll(".", "-"), mine = ++seq;
   history.replaceState(null, "", "/stock?ticker=" + encodeURIComponent(ticker));
   $("nav-dcf").href = "/?ticker=" + encodeURIComponent(ticker);
+  $("nav-compare").href = "/compare?tickers=" + encodeURIComponent(ticker);
   $("error").hidden = true;
   try {
     const r = await fetch("/api/stock?" + new URLSearchParams({ ticker }));
@@ -282,7 +283,8 @@ document.addEventListener("click", e => { if (!$("watch").contains(e.target)) $(
 function render() {
   const s = data.summary;
   $("company").textContent = `${data.name} at $${data.price.toFixed(2)}`;
-  $("note").textContent = `Price ${data.price_note}. Ratios use the last four reported quarters; balance sheet at ${data.balance_date}.` +
+  $("note").textContent = `Price ${data.price_note}. Ratios use the last four reported quarters` +
+    (data.balance_date ? `; balance sheet at ${data.balance_date}.` : "; no cash and debt figures found.") +
     (data.shares_note ? " " + data.shares_note : "");
   const group = (title, rows) => `<dl><h2>${title}</h2>${rows.map(([k, v]) =>
     `<div><dt>${k}</dt><dd>${v}</dd></div>`).join("")}</dl>`;

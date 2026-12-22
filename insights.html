@@ -20,7 +20,7 @@
          font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
   main { max-width: 1200px; margin: 0 auto; padding: 24px 20px 48px; }
   h1 { font-size: 20px; margin: 0 0 4px; }
-  nav { display: flex; gap: 16px; margin-bottom: 16px; font-size: 13px; }
+  nav { display: flex; flex-wrap: wrap; gap: 4px 16px; margin-bottom: 16px; font-size: 13px; }
   nav a { color: var(--ink-2); text-decoration: none; padding-bottom: 4px; }
   nav a.on { color: var(--ink); font-weight: 600; border-bottom: 2px solid var(--accent); }
   .sub { color: var(--ink-2); margin: 0 0 16px; }
@@ -78,7 +78,7 @@
 <main>
   <h1>Insights</h1>
   <p class="sub">Your watchlists and stocks grouped by theme. Financials from SEC filings, prices from Yahoo Finance. Not investment advice.</p>
-  <nav><a class="on" href="/insights">Insights</a><a href="/screener">Screener</a><a href="/earnings">Earnings</a><a href="/stock">Analysis</a><a href="/">Valuation (DCF)</a></nav>
+  <nav><a class="on" href="/insights">Insights</a><a href="/screener">Screener</a><a href="/earnings">Earnings</a><a href="/stock">Analysis</a><a href="/compare">Compare</a><a href="/">Valuation (DCF)</a></nav>
   <div class="themes" id="themes" role="group" aria-label="Theme"></div>
   <form class="tools" id="tools" hidden>
     <input id="add" placeholder="Add ticker" aria-label="Ticker to add" autocomplete="off" maxlength="10">

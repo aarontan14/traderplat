@@ -15,6 +15,10 @@ A stock research app that runs on your own machine and is built on US companies'
 | ![Screener page with filters and a table of companies](docs/screener.png) | ![Valuation page for Coca-Cola with bear, base and bull cases](docs/valuation.png) |
 | **Screener** (`/screener`): companies that file a 10-K, filtered on revenue, growth, margins and net cash. The top 50 results also get market cap, P/E and FCF yield. | **Valuation** (`/`): a discounted cash flow model with bear, base and bull cases and an estimated discount rate. You can also ask questions of the latest 10-K. |
 
+**Compare** (`/compare`): up to four companies side by side, with total return on one chart and a table of ratios and value estimates.
+
+![Compare page showing Coca-Cola, PepsiCo and McDonald's](docs/compare.png)
+
 **Analysis** (`/stock`), at the top of this page, also has 14 charts with quarterly, trailing-twelve-month and annual views, an AI-written overview with a bull and bear case, and insider trades from the last 180 days:
 
 ![Insider trades table for Coca-Cola](docs/insiders.png)
@@ -124,6 +128,10 @@ Each Form 4 is a small XML file, read once and kept until the server restarts. O
 ### Value estimates on watchlist cards
 
 Each watchlist card shows the base case from the cash flow model and the bear-to-bull range, because the middle figure alone would look more certain than the model is. The model leans cautious, taking the lower of two past growth rates, so an estimate well below the price is common and isn't a reason to sell. If a company can't be valued, the card says why: Intel's free cash flow after stock compensation averages below zero over three years, and the data has no usable free cash flow for JPMorgan. Themes don't show estimates, since each one costs an extra price request. The Treasury yield and S&P 500 history are fetched once an hour and shared, rather than once per stock.
+
+### Comparing companies
+
+A $90 stock and a $1,000 stock can't share a price axis, so the Compare chart shows each one's change since the same week, dividends included. It uses only weeks that every company has, so a recent listing shortens all the lines instead of joining late at 0%. The table doesn't mark a "best" figure: a low P/E or high debt can be good or bad depending on the business. Fiscal quarters end on different dates, so one row says when each company's latest one ended.
 
 ### Watchlists in a file, saved whole
 
