@@ -1,16 +1,43 @@
 # Stock research from public filings
 
-A small stock research app that runs on your own machine. It reads US companies' SEC filings and builds five pages from them:
+[![Tests](https://github.com/aarontan14/traderplat/actions/workflows/tests.yml/badge.svg)](https://github.com/aarontan14/traderplat/actions/workflows/tests.yml)
 
-- **Insights** (`/insights`): your own watchlists, then stocks grouped by fixed themes. Each card shows the price, a one-year chart, P/E, free cash flow yield and revenue growth. Watchlists are created, renamed and deleted on the page, and tickers added or removed there. They're kept in `watchlists.json` (not in Git).
-- **Screener** (`/screener`): every US company that files a 10-K, filtered on revenue, growth, margins and net cash. The top 50 results also get market cap, P/E and FCF yield.
-- **Earnings** (`/earnings`): a week-by-week calendar of when companies report, what they reported, and when they report next. It opens on your watchlists, if you have any, or shows the themes.
-- **Analysis** (`/stock`): ratios, a daily candlestick chart with volume and 50- and 200-day averages, 14 charts with quarterly, trailing-twelve-month and annual views, and an AI-written company overview with a bull and bear case. Every claim in the overview links to a quote from the 10-K. Insider trades lists what executives, directors and 10% owners bought and sold in the last 180 days. A watchlist menu beside the company name adds the stock to any of your lists, or to a new one.
-- **Valuation** (`/`): a discounted cash flow model with bear, base and bull scenarios. The discount rate is estimated automatically. You can also ask questions of the latest 10-K and get answers with quotes.
+A stock research app that runs on your own machine and is built on US companies' SEC filings. It covers about 4,100 companies, values them with a cash flow model, and answers questions about their annual reports with quotes you can check. It's Python with no web framework, and pages with no build step.
+
+![Analysis page for Coca-Cola: ratios, a daily price chart with moving averages, and quarterly charts](docs/analysis.png)
+
+## What it does
+
+| | |
+|---|---|
+| ![Insights page showing a watchlist of six stocks](docs/insights.png) | ![Earnings page showing one week of reports](docs/earnings.png) |
+| **Insights** (`/insights`): your watchlists, then stocks grouped by theme. Each card shows the price, a one-year chart, P/E, free cash flow yield and revenue growth. | **Earnings** (`/earnings`): when companies report, what they reported and when they report next. It opens on your watchlists, if you have any. |
+| ![Screener page with filters and a table of companies](docs/screener.png) | ![Valuation page for Coca-Cola with bear, base and bull cases](docs/valuation.png) |
+| **Screener** (`/screener`): companies that file a 10-K, filtered on revenue, growth, margins and net cash. The top 50 results also get market cap, P/E and FCF yield. | **Valuation** (`/`): a discounted cash flow model with bear, base and bull cases and an estimated discount rate. You can also ask questions of the latest 10-K. |
+
+**Analysis** (`/stock`), at the top of this page, also has 14 charts with quarterly, trailing-twelve-month and annual views, an AI-written overview with a bull and bear case, and insider trades from the last 180 days:
+
+![Insider trades table for Coca-Cola](docs/insiders.png)
 
 Most of the data is free: SEC EDGAR for financials and filings, Yahoo Finance for prices, and the US Treasury for the risk-free rate. API keys are optional. One adds the AI features, another adds analyst forecasts to the earnings calendar.
 
 Not investment advice.
+
+## Can you trust the AI's answers?
+
+Mostly, and the exceptions are the interesting part. Answers are graded automatically against the figures companies file with the SEC as structured data, so nobody has to mark them by hand.
+
+**Every quote is checked.** Claude's citations come from the source document itself. Gemini has no such feature, so it's asked to copy supporting passages word for word, and the code keeps only quotes it can find in the filing, ignoring case, spacing and table separators.
+
+**Easy questions: a perfect score, which says little.** `eval_quotes.py` asks five companies' 10-Ks for revenue, net income and operating cash flow, plus one question no 10-K can answer. Gemini 3.5 Flash-Lite (December 2026) got all 12 figures right, declined all 4 unanswerable questions, and all 14 of its quotes were in the filings. JPMorgan's four questions failed because its 10-K exceeds the free tier's token limit.
+
+**Harder questions: 24 and 26 out of 30.** `eval_hard.py` asks for figures from the notes and a calculation, and sets traps, such as the CEO's pay, which 10-Ks leave to another document. These are two runs of the same prompt on Apple, Coca-Cola and NVIDIA, before the grading fix below. Reading the wrong answers taught more than the score:
+
+- **A real quote can support a wrong answer.** Asked for Apple's 2014 revenue, which its 2026 10-K doesn't contain, the model gave the 2024 figure and quoted the genuine table row. The quote check proves a passage exists, not that it answers the question.
+- **Similar figures get mixed up.** For NVIDIA it gave long-term lease liabilities instead of the total, and share repurchases as described in the text instead of the cash paid.
+- **The grader can be wrong too.** NVIDIA's 10-K says revenue was "Up 65%". The model said so and was marked wrong, because the exact figure is 65.47%. The grader now accepts correct rounding.
+
+**A loop that improves the prompt, and distrusts its own results.** `improve_prompt.py` has the model rewrite its instructions from its mistakes, then scores each rewrite. The two-point spread above is as large as many real gains, so a rewrite must win by two points in two separate runs without falling for more traps. The winner is then tested on Costco and Microsoft, which the loop never trains on, and is dropped if it does worse there. It runs unattended, so it can change only the prompt file, never commits, runs only on Gemini, and rejects any rewrite that names a training company or contains a long number.
 
 ## Running it
 
@@ -51,7 +78,7 @@ Run the tests with `python -m pytest`. They use fake clients and never call a pa
 
 ### Recent share counts only
 
-Some companies with several share classes stopped reporting a single cover-page share count years ago; Visa's last one is from 2010. An old count understates market value, so counts more than about a year old are ignored and the affected ratios show "—".
+Some companies with several share classes stopped reporting a single cover-page share count years ago; Visa's last one is from 2010. An old count understates market value, so counts more than about a year old are ignored and the affected ratios are left blank.
 
 ### Discount rate from CAPM
 
@@ -60,12 +87,6 @@ The risk-free rate is the 10-year Treasury yield. Beta comes from two years of w
 ### The model reads the whole 10-K
 
 Most 10-Ks are 50,000 to 150,000 tokens, well within current context windows, so the AI gets the whole filing instead of passages picked by a search step. No answer depends on that search finding the right passage. Retrieval would matter for questions across many filings at once, or for the biggest filings: JPMorgan's 10-K is about 300,000 tokens, more than Gemini's free tier accepts in a minute.
-
-### Quotes checked against the filing
-
-Claude's citations come from the source document itself. Gemini has no such feature, so it's asked to copy supporting passages word for word, and the code keeps only quotes it can find in the filing text, ignoring case, spacing and table separators. The page never shows a misquoted or invented passage.
-
-`python eval_quotes.py` measures this. It asks five companies' 10-Ks for revenue, net income and operating cash flow, grades the answers against the SEC's structured data, and adds one question no 10-K can answer. On Gemini 3.5 Flash-Lite (December 2026), all 12 figure answers were right, all 4 unanswerable questions were declined, and all 14 quotes were found in the filings. JPMorgan's four questions failed on the free tier's token limit. These are easy questions with answers in the main tables, so a perfect score says the checking works, not that harder questions would go as well.
 
 ### Earnings dates from 8-K filings
 
@@ -132,6 +153,9 @@ Watchlists live in `watchlists.json` beside the app, not in the browser. They su
 | `dcf.py`, `main.py`, `wacc.py`, `price.py` | Valuation model, CLI, discount rate, prices and Treasury yield |
 | `*.html` | The pages |
 | `static/lightweight-charts.js` | TradingView's Lightweight Charts 5.4.0 (Apache-2.0), for the candlestick chart |
-| `eval_quotes.py` | Measures filing-chat accuracy and quote checking |
+| `eval_quotes.py`, `eval_hard.py` | Measure filing-chat accuracy and quote checking |
+| `improve_prompt.py`, `prompts/` | The prompt-improvement loop, and the prompt it works on |
+| `.github/workflows/tests.yml` | Runs the tests on GitHub |
+| `docs/` | Screenshots for this page |
 | `test_dcf.py` | Tests |
 | `feature-spec.md` | Original feature research and scope |
