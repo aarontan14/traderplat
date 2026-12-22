@@ -41,7 +41,7 @@ python main.py KO                      # DCF valuation in the terminal
 python filing.py AAPL What drove services revenue?
 ```
 
-Run the tests with `python -m pytest`. They use fake clients and never call a paid API.
+Run the tests with `python -m pytest`. They use fake clients and never call a paid API. GitHub runs them on every pull request, on Python 3.12 and 3.13.
 
 ## How it works, and why
 
