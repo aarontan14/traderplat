@@ -22,7 +22,7 @@ from main import analyse, market_inputs, market_wide
 from earnings import fetch_calendar, from_calendar, next_report, report_dates, with_results
 from edgar import fetch_submissions
 from stock import analyse_stock, series
-from screener import fetch_screen
+from screener import PREFERRED, fetch_screen
 import overviews
 import watchlist
 from insiders import insider_trades
@@ -197,7 +197,7 @@ def handle_stock(query: str, fetch=fetch_facts, quote=fetch_price, closes=fetch_
             _cache[ticker] = fetch(ticker)
         name, facts = _cache[ticker]
         price, when = quote(ticker)
-        return 200, {**analyse_stock(name, facts, price, closes(ticker)), "price_note": f"live, {when}"}
+        return 200, {**analyse_stock(name, facts, price, closes(ticker), bool(PREFERRED.search(ticker))), "price_note": f"live, {when}"}
     except (SystemExit, ValueError) as e:
         return 400, {"error": str(e)}
     except requests.RequestException:
@@ -265,7 +265,7 @@ def handle_insiders(query: str, subs=fetch_submissions) -> tuple[int, dict]:
 
 
 def handle_screen(fetch=fetch_screen) -> tuple[int, dict]:
-    with _screen_lock:  # ~120 SEC requests; one build at a time
+    with _screen_lock:  # ~132 SEC requests; one build at a time
         if not _screen or time.monotonic() - _screen[0] > 12 * 3600:
             try:
                 _screen[:] = [time.monotonic(), fetch()]

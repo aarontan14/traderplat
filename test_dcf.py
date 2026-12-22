@@ -435,7 +435,7 @@ def test_periods_for_averages_take_the_annual_figure_for_q4_and_latest_quarter_a
 
 def test_summary_ratios_from_ttm_figures():
     from stock import summary
-    ttm = {"revenue": 400.0, "net_income": 40.0, "operating_income": 60.0, "d_and_a": 20.0, "eps": 4.0,
+    ttm = {"revenue": 400.0, "net_income": 40.0, "operating_income": 60.0, "ebitda": 80.0, "eps": 4.0,
            "fcf": 50.0, "sbc": 10.0, "dps": 1.0, "dividends_paid": 10.0}
     s = summary(price=80.0, shares=10.0, ttm=ttm, cash=100.0, debt=300.0, equity=200.0,
                 growth={"revenue": 0.1, "net_income": None})
@@ -1251,14 +1251,14 @@ def test_a_company_with_no_recent_filings_in_the_data_is_flagged():
     assert "nothing newer than 2024-06-30" in note
 
 
-def test_capex_fallback_is_used_only_when_the_usual_tags_have_stopped():
+def test_capex_fallback_is_used_only_when_the_usual_tags_miss_the_latest_year():
     from edgar import CAPEX_TAGS, capex_tags
-    usd = lambda end: {"units": {"USD": [{"end": end, "val": 1}]}}
-    ocf = {"NetCashProvidedByUsedInOperatingActivities": usd("2026-09-30")}
-    other = {"PaymentsToAcquireOtherProductiveAssets": usd("2026-09-30")}
+    year = lambda y: {"units": {"USD": _duration((f"{y}-01-01", f"{y}-12-31", 1, "10-K"))}}
+    ocf = {"NetCashProvidedByUsedInOperatingActivities": year(2025)}
+    other = {"PaymentsToAcquireOtherProductiveAssets": year(2025)}
     main = "PaymentsToAcquirePropertyPlantAndEquipment"
-    assert capex_tags(ocf | other | {main: usd("2019-09-30")})[0] == "PaymentsToAcquireOtherProductiveAssets"  # Verizon
-    assert capex_tags(ocf | other | {main: usd("2025-12-31")}) == CAPEX_TAGS  # in use: the other is a small part
+    assert capex_tags(ocf | other | {main: year(2019)})[0] == "PaymentsToAcquireOtherProductiveAssets"  # Verizon
+    assert capex_tags(ocf | other | {main: year(2025)}) == CAPEX_TAGS  # in use: the other is a small part
     assert set(capex_tags(ocf)) == {"", *CAPEX_TAGS} and capex_tags({}) == CAPEX_TAGS
 
 
@@ -1275,6 +1275,135 @@ def test_a_trailing_year_in_a_10q_isnt_a_fiscal_year():
     from stock import periods
     p = periods(_duration(("2025-01-01", "2025-12-31", 100, "10-K"), ("2025-04-01", "2026-03-31", 110, "10-Q")))
     assert p["annual"] == {"2025-12-31": 100}  # Amazon's 10-Qs give trailing years
+
+
+def test_ratios_use_an_equivalent_figure_when_the_usual_one_is_missing():
+    from stock import summary
+    by_total = summary(price=80.0, shares=10.0, ttm={"net_income": 40.0, "dividends_paid": 10.0}, cash=0, debt=0, equity=0, growth={})
+    by_share = summary(price=80.0, shares=10.0, ttm={"eps": 4.0, "dps": 1.0}, cash=0, debt=0, equity=0, growth={})
+    for s in (by_total, by_share):
+        assert (s["pe"], s["dividend_yield"], s["payout"]) == (20, 1 / 80, 0.25)
+    loss = summary(price=80.0, shares=10.0, ttm={"net_income": -40.0, "dividends_paid": 10.0}, cash=0, debt=0, equity=0, growth={})
+    assert loss["pe"] is None and loss["payout"] is None
+
+
+def _company_facts(**tags):
+    return {"us-gaap": {t: {"units": {"USD": _duration(*rows)}} for t, rows in tags.items()}}
+
+
+def test_a_trailing_year_spans_two_tags_only_when_they_mean_the_same():
+    from stock import series
+    year, before, now = ("2025-01-01", "2025-12-31"), ("2025-01-01", "2025-09-30"), ("2026-01-01", "2026-09-30")
+    s = series(_company_facts(
+        NetCashProvidedByUsedInOperatingActivities=[(*before, 29, "10-Q"), (*year, 40, "10-K")],  # AT&T
+        NetCashProvidedByUsedInOperatingActivitiesContinuingOperations=[(*now, 30, "10-Q")],
+        Revenues=[(*before, 90, "10-Q"), (*year, 120, "10-K")],
+        RevenueFromContractWithCustomerExcludingAssessedTax=[(*before, 45, "10-Q"), (*now, 50, "10-Q")]))
+    assert s["ocf"]["ttm"]["2026-09-30"] == 40 + 30 - 29
+    assert "2026-09-30" not in s["revenue"]["ttm"]  # contract revenue may be only part of the total
+
+
+def test_ebitda_is_built_from_net_income_when_operating_income_isnt_reported():
+    from stock import series
+    y = ("2025-01-01", "2025-12-31")
+    facts = _company_facts(NetIncomeLoss=[(*y, 50, "10-K")], IncomeTaxExpenseBenefit=[(*y, 10, "10-K")],
+                           InterestExpense=[(*y, 5, "10-K")], DepreciationDepletionAndAmortization=[(*y, 20, "10-K")],
+                           OperatingIncomeLoss=[("2014-01-01", "2014-12-31", 7, "10-K"), ("2014-10-01", "2014-12-31", 2, "10-K")])
+    quarter = {"start": "2025-10-01", "end": "2025-12-31", "val": 12, "form": "10-K"}
+    facts["us-gaap"]["NetIncomeLoss"]["units"]["USD"].append(quarter)
+    assert series(facts)["ebitda"]["annual"] == {"2025-12-31": 85}  # J&J last reported operating income in 2015
+
+
+def test_a_trailing_year_follows_a_company_that_renames_its_revenue():
+    from stock import series
+    s = series(_company_facts(  # Cummins
+        Revenues=[("2025-01-01", "2025-09-30", 25, "10-Q"), ("2025-01-01", "2025-12-31", 34, "10-K")],
+        RevenueFromContractWithCustomerExcludingAssessedTax=[("2026-01-01", "2026-09-30", 27, "10-Q")]))
+    assert s["revenue"]["ttm"]["2026-09-30"] == 34 + 27 - 25
+
+
+def test_screener_takes_profit_from_the_annual_report_not_the_proxy_statement():
+    from screener import merge_max, merge_profit
+    frame = lambda *rows: {"data": [{"cik": c, "entityName": "X", "val": v, "accn": a} for c, v, a in rows]}
+    others = [frame((1, 9e10, "10-K"), (2, 6.9e8, "10-K"), (3, 6e8, "10-K"), (4, 1e9, "10-K"), (5, 1.2e8, "10-K"), (6, 1.8e11, "10-K"))]
+    merged = merge_profit([frame((1, 4430.0, "proxy"), (2, 4.2e10, "proxy"), (3, -2.3e11, "proxy"), (4, 5e7, "proxy"), (6, 5.7e10, "proxy")),
+                           frame((1, 4.43e9, "10-K"), (2, -4.2e7, "10-K"), (5, -6.3e9, "10-K"), (6, 5.57e10, "10-K"))], others)
+    assert {c: v for c, (_, v) in merged.items()} == {1: 4.43e9, 2: -4.2e7, 4: 5e7, 5: -6.3e9, 6: 5.7e10}  # 3: unbelievable, and unchecked
+    assert merge_max([frame((1, 103536000, "a")), frame((1, 103536000000, "a"))])[1][1] == 103536000  # Tigo's three extra zeros
+
+
+def test_screener_drops_revenue_filed_in_the_wrong_units():
+    from screener import screen_rows
+    row = lambda v: {"data": [{"cik": 1, "entityName": "X", "val": v}]}
+    assert screen_rows({("revenue", 2025): row(1.0e11), ("revenue", 2024): row(5.4e7)}, {1: "TYGO"}, (2025, 2024)) == []
+
+
+def test_a_share_count_of_zero_is_no_share_count():
+    from stock import analyse_stock
+    y = ("2025-01-01", "2025-12-31")
+    facts = _company_facts(NetIncomeLoss=[(*y, 50, "10-K")])
+    facts["dei"] = {"EntityCommonStockSharesOutstanding": {"units": {"shares": [{"end": "2026-01-07", "val": 0, "form": "10-K"}]}}}
+    r = analyse_stock("CHS", facts, 25.0, {})
+    assert r["shares"] is None and "No share count" in r["shares_note"]
+
+
+def test_foreign_annual_reports_count_but_a_20f_price_isnt_compared_with_ordinary_shares():
+    from edgar import extract_inputs
+    from stock import analyse_stock
+    y = ("2025-01-01", "2025-12-31")
+    def facts(form):
+        f = _company_facts(NetIncomeLoss=[(*y, 50, form)], NetCashProvidedByUsedInOperatingActivities=[(*y, 60, form)],
+                           PaymentsToAcquirePropertyPlantAndEquipment=[(*y, 10, form)], Revenues=[(*y, 500, form)])
+        f["us-gaap"]["EarningsPerShareDiluted"] = {"units": {"USD/shares": _duration((*y, 5, form))}}
+        f["us-gaap"]["CashAndCashEquivalentsAtCarryingValue"] = {"units": {"USD": [{"end": y[1], "val": 20, "form": form}]}}
+        f["dei"] = {"EntityCommonStockSharesOutstanding": {"units": {"shares": [{"end": y[1], "val": 10, "form": form}]}}}
+        return f
+    magna, alibaba = (analyse_stock("X", facts(form), 100.0, {}) for form in ("40-F", "20-F"))
+    assert magna["summary"]["pe"] == 20 and magna["summary"]["net_margin"] == 0.1
+    assert alibaba["summary"]["pe"] is None and alibaba["shares"] is None and "ordinary shares" in alibaba["shares_note"]
+    assert alibaba["summary"]["net_margin"] == 0.1
+    with pytest.raises(SystemExit, match="US-listed"):
+        extract_inputs(facts("20-F"))
+    assert extract_inputs(facts("20-F"), shares=2)[0].shares == 2
+
+
+def test_screener_revenue_fallback_is_used_only_when_the_usual_tags_are_missing():
+    from screener import screen_rows
+    f = {("revenue", 2025): _frame((1, "Constellation", 9.1)), ("revenue_fallback", 2025): _frame((1, "Constellation", 9.8), (2, "Valero", 123))}
+    assert {r["ticker"]: r["revenue"] for r in screen_rows(f, {1: "STZ", 2: "VLO"}, (2025, 2024))} == {"STZ": 9.1, "VLO": 123}
+
+
+def test_share_figures_are_restated_for_a_later_split():
+    from edgar import split_adjusted
+    from stock import series
+    q = [("2024-10-01", "2024-12-31"), ("2025-01-01", "2025-03-31"), ("2025-04-01", "2025-06-30"), ("2025-07-01", "2025-09-30"),
+         ("2025-10-01", "2025-12-31"), ("2026-01-01", "2026-03-31"), ("2026-04-01", "2026-06-30")]
+    fact = lambda p, v, filed: {"start": p[0], "end": p[1], "val": v, "form": "10-Q", "filed": filed}
+    def tag(before, after):  # filed as it was, then two quarters restated by the first filings after a 25-for-1 split
+        return [fact(p, before, p[1]) for p in q[:5]] + [fact(q[1], after, "2026-04-28"), fact(q[5], after, "2026-04-28"),
+                                                         fact(q[2], after, "2026-08-04"), fact(q[6], after, "2026-08-04")]
+    facts = {"us-gaap": {"WeightedAverageNumberOfDilutedSharesOutstanding": {"units": {"shares": tag(33e6, 825e6)}},
+                         "EarningsPerShareDiluted": {"units": {"USD/shares": tag(50.0, 2.0)}},
+                         "NetIncomeLoss": {"units": {"USD": tag(1.65e9, 1.65e9)}}}}
+    s = series(facts)
+    assert set(s["eps"]["quarterly"].values()) == {2.0} and s["eps"]["ttm"]["2026-06-30"] == 8.0  # Booking
+    assert set(s["shares"]["quarterly"].values()) == {825e6}
+    facts["us-gaap"]["WeightedAverageNumberOfDilutedSharesOutstanding"]["units"]["shares"] = tag(33e3, 33e6)
+    assert split_adjusted(facts) is facts  # a units correction isn't a split
+
+
+def test_insurers_cash_is_matched_by_claims():
+    from edgar import holds_customers_money
+    at = lambda claims: {"Assets": 100.0, "LiabilityForClaimsAndClaimsAdjustmentExpense": claims}.get
+    assert holds_customers_money(at(35.0)) and not holds_customers_money(at(13.0))  # Progressive, UnitedHealth
+    assert not holds_customers_money({"Assets": 100.0, "LiabilityForFuturePolicyBenefits": 28.0}.get)  # GE
+
+
+def test_screener_ignores_the_share_count_of_a_company_known_by_its_preferred():
+    from screener import screen_rows
+    f = {("revenue", 2025): _frame((1, "Athene", 100)), ("shares", None): _frame((1, "Athene", 5))}
+    shares = lambda ticker: screen_rows(f, {1: ticker}, (2025, 2024))[0]["shares"]
+    assert shares("ATHN") == 5 and shares("ATH-PA") is None
 
 
 # --- Watchlists ---

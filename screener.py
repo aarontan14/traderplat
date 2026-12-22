@@ -1,28 +1,31 @@
 """Whole-market screen from SEC "frames": one figure for every filer in one request.
 
 A frame holds each company's value for one calendar period (CY2025 for a full year, CY2026Q3I for a balance
-on a quarter-end date). About 120 requests give revenue, profit, cash flow and balance sheet for ~5,000
+on a quarter-end date). About 132 requests give revenue, profit, cash flow and balance sheet for ~5,000
 companies; the page filters them in the browser.
 """
+import re
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, timedelta
 
 import requests
 
-from edgar import (CAPEX_FALLBACKS, CAPEX_TAGS, CASH_TAGS, DEBT_TAGS, INTEREST_TAGS, OTHER_BALANCE_TAGS, SHORT_TERM_TAGS, _get, cash_and_debt,
-                   takes_deposits)
+from edgar import (CAPEX_FALLBACKS, CAPEX_TAGS, CASH_TAGS, CLAIM_TAGS, DEBT_TAGS, INTEREST_TAGS, OTHER_BALANCE_TAGS, SHORT_TERM_TAGS, _get, cash_and_debt,
+                   holds_customers_money)
 
 FRAME = "https://data.sec.gov/api/xbrl/frames/{taxonomy}/{tag}/{unit}/{period}.json"
 ANNUAL = {  # metric -> alternative tags; where a company reports several, the largest wins
-    "revenue": ("Revenues", "RevenueFromContractWithCustomerExcludingAssessedTax", "RevenuesNetOfInterestExpense",
-                "SalesRevenueNet"),
-    "net_income": ("NetIncomeLoss", "ProfitLoss"),
-    "ocf": ("NetCashProvidedByUsedInOperatingActivities",),
+    "revenue": ("Revenues", "RevenueFromContractWithCustomerExcludingAssessedTax", "RevenuesNetOfInterestExpense"),
+    # Valero and TJX file only this one. Constellation files both, and its includes the tax on beer it passes on.
+    "revenue_fallback": ("RevenueFromContractWithCustomerIncludingAssessedTax",),
+    "net_income": ("NetIncomeLoss", "NetIncomeLossAvailableToCommonStockholdersBasic", "ProfitLoss"),
+    "ocf": ("NetCashProvidedByUsedInOperatingActivities", "NetCashProvidedByUsedInOperatingActivitiesContinuingOperations"),
     "capex": CAPEX_TAGS,
     "capex_fallback": CAPEX_FALLBACKS,  # used only where a company files none of the tags above
 }
-BALANCE_TAGS = (*CASH_TAGS, *DEBT_TAGS, *SHORT_TERM_TAGS, *OTHER_BALANCE_TAGS, "Deposits", "Assets")
-FIRST = {"net_income", "capex_fallback"}  # the first tag wins: ProfitLoss, say, includes other owners' share
+BALANCE_TAGS = (*CASH_TAGS, *DEBT_TAGS, *SHORT_TERM_TAGS, *OTHER_BALANCE_TAGS, *CLAIM_TAGS, "Deposits", "Assets")
+FIRST = {"ocf", "capex_fallback"}  # the first tag wins: ProfitLoss, say, includes other owners' share
+PREFERRED = re.compile(r"-P[A-Z]?$")  # ATH-PA
 SHARES = ("dei", "EntityCommonStockSharesOutstanding", "shares")
 QUARTER = {  # figures for the quarter's three months, not a balance on its last day
     # Fallback share count. Companies with several share classes (Alphabet, Meta) give the cover-page count per
@@ -32,12 +35,14 @@ QUARTER = {  # figures for the quarter's three months, not a balance on its last
 
 
 def merge_max(frames: list[dict]) -> dict[int, tuple[str, float]]:
-    """cik -> (name, value), keeping the largest value where a company appears in several frames."""
+    """cik -> (name, value), keeping the largest value where a company appears in several frames. Exactly a thousand
+    times larger is a mistake in the filing (Tigo's revenue, once), so then the smaller."""
     out: dict[int, tuple[str, float]] = {}
     for f in frames:
         for row in f["data"]:
-            if row["cik"] not in out or row["val"] > out[row["cik"]][1]:
-                out[row["cik"]] = (row["entityName"], row["val"])
+            name, had = out.get(row["cik"], (row["entityName"], row["val"]))
+            low, high = sorted((had, row["val"]))
+            out[row["cik"]] = (name, low if low > 0 and abs(high / low / 1000 - 1) < 0.001 else high)
     return out
 
 
@@ -50,10 +55,27 @@ def merge_first(frames: list[dict]) -> dict[int, tuple[str, float]]:
     return out
 
 
+def merge_profit(frames: list[dict], others: list[dict]) -> dict[int, tuple[str, float]]:
+    """merge_first for net income, preferring a figure from the annual report. A frame gives the latest filing's figure,
+    which for net income is often the proxy statement's, and many of those have it a thousand or a million times out,
+    or with the wrong sign (FedEx, The RealReal). Proxies hold no revenue or cash flow, so `others`, the frames for
+    those, show which filing is the annual report. A figure found only in a proxy is used if it's believable."""
+    report, scale = {}, {}
+    for f in others:
+        for row in f["data"]:
+            report.setdefault(row["cik"], set()).add(row.get("accn"))
+            scale[row["cik"]] = max(scale.get(row["cik"], 0), abs(row["val"]))
+    checked = merge_first([{"data": [r for r in f["data"] if r.get("accn") in report.get(r["cik"], ())]} for f in frames])
+    size = lambda cik, v: abs(v) / scale[cik] if scale.get(cik) else 1
+    out = {c: x for c, x in merge_first(frames).items() if 1e-5 < size(c, x[1]) < 10}
+    # Close to the annual report's: the same profit, before preferred dividends (JPMorgan), so the preferred tag stands.
+    return out | {c: x for c, x in checked.items() if c not in out or abs(out[c][1] - x[1]) > 0.1 * abs(x[1])}
+
+
 def net_cash_frame(quarters: list[dict[str, dict]], interest: dict[int, float] | None = None) -> dict:
     """Net cash for every filer, by the stock page's own rule. quarters: {tag: frame}, newest first; each company's
     whole balance sheet comes from the newest one that has its cash. `interest`: what each company lately paid.
-    Unknown debt and deposit-takers are left out, so the filter can't list them as rich in cash."""
+    Companies with unknown debt, banks and insurers are left out, so the filter can't list them as rich in cash."""
     out: dict[int, tuple[str, float]] = {}
     for frames in quarters:
         vals = {tag: {r["cik"]: r["val"] for r in f["data"]} for tag, f in frames.items()}
@@ -61,7 +83,7 @@ def net_cash_frame(quarters: list[dict[str, dict]], interest: dict[int, float] |
             if cik not in out:
                 at = lambda tag: vals[tag].get(cik)
                 cash, debt = cash_and_debt(at, (interest or {}).get(cik, 0))
-                out[cik] = (name, None if debt is None or takes_deposits(at) else cash - debt)
+                out[cik] = (name, None if debt is None or holds_customers_money(at) else cash - debt)
     return _as_frame(out)
 
 
@@ -76,12 +98,15 @@ def screen_rows(frames: dict, tickers: dict[int, str], years: tuple[int, ...]) -
     vals = {key: {r["cik"]: r["val"] for r in f["data"]} for key, f in frames.items()}
     names = {r["cik"]: r["entityName"] for f in frames.values() for r in f["data"]}
     get = lambda metric, year, cik: vals.get((metric, year), {}).get(cik)
+    revenue_in = lambda year, cik: get("revenue", year, cik) or get("revenue_fallback", year, cik)
     rows = []
     for cik, ticker in tickers.items():
-        year = next((y for y in years[:-1] if (get("revenue", y, cik) or 0) > 0), None)
+        year = next((y for y in years[:-1] if (revenue_in(y, cik) or 0) > 0), None)
         if year is None:
             continue
-        revenue, prior = get("revenue", year, cik), get("revenue", year - 1, cik)
+        revenue, prior = revenue_in(year, cik), revenue_in(year - 1, cik)
+        if prior and prior > 1e7 and revenue > 300 * prior:  # a units mistake with nothing to correct it by
+            continue
         net_income, ocf = get("net_income", year, cik), get("ocf", year, cik)
         capex = get("capex", year, cik)
         if capex is None:
@@ -92,7 +117,9 @@ def screen_rows(frames: dict, tickers: dict[int, str], years: tuple[int, ...]) -
             "ticker": ticker, "name": names[cik], "year": year, "revenue": revenue,
             "revenue_growth": revenue / prior - 1 if prior and prior > 0 else None,
             "net_income": net_income, "net_margin": ratio(net_income), "fcf": fcf, "fcf_margin": ratio(fcf),
-            "net_cash": get("net_cash", None, cik), "shares": get("shares", None, cik) or get("diluted_shares", None, cik),
+            "net_cash": get("net_cash", None, cik),
+            # a company known only by its preferred shares has no price to multiply the count by
+            "shares": None if PREFERRED.search(ticker) else get("shares", None, cik) or get("diluted_shares", None, cik),
         })
     return rows
 
@@ -118,7 +145,7 @@ def fetch_screen(today: date | None = None) -> dict:
     years = (today.year, today.year - 1, today.year - 2, today.year - 3)
     jobs = {}  # (metric, year or quarter) -> frames to merge
     for metric, tags in ANNUAL.items():
-        for y in years if metric == "revenue" else years[:-1]:  # the oldest year is only for revenue growth
+        for y in years if metric.startswith("revenue") else years[:-1]:  # the oldest year is only for revenue growth
             jobs[(metric, y)] = [("us-gaap", t, "USD", f"CY{y}") for t in tags]
     quarters = _quarters(today)  # CY2026Q3I is the balance on the quarter's last day, CY2026Q3 the quarter
     for q in quarters:
@@ -135,7 +162,11 @@ def fetch_screen(today: date | None = None) -> dict:
     frames = {("net_cash", None): net_cash_frame([{t: got[("us-gaap", t, "USD", q)] for t in BALANCE_TAGS}
                                                   for q in reversed(quarters)], interest)}
     for (metric, period), cs in jobs.items():
-        merged = (merge_first if metric in FIRST else merge_max)([got[c] for c in cs])
+        found = [got[c] for c in cs]
+        if metric == "net_income":
+            merged = merge_profit(found, [got[c] for m in ("revenue", "revenue_fallback", "ocf") for c in jobs[(m, period)]])
+        else:
+            merged = (merge_first if metric in FIRST else merge_max)(found)
         if metric in ANNUAL:
             frames[(metric, period)] = _as_frame(merged)
         else:  # the later quarter wins; the earlier one fills in companies that haven't filed it yet
