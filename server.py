@@ -119,12 +119,49 @@ def handle_query(query: str, fetch=fetch_company, quote=fetch_price) -> tuple[in
 _filings: dict[str, dict] = {}  # ticker -> latest 10-K text; refetched only on server restart
 
 
-def handle_ask(query: str, fetch=latest_10k, answer=ask) -> tuple[int, dict]:
-    """A question about the ticker's latest 10-K, answered with quotes from it."""
-    q = {k: v[0].strip() for k, v in parse_qs(query).items() if v[0].strip()}
-    if "ticker" not in q or "q" not in q:
+MAX_EXCHANGES = 6  # earlier questions sent along with a new one; the page keeps the conversation, the server nothing
+
+
+def handle_ask(body: bytes, content_type: str, fetch=latest_10k, answer=ask) -> tuple[int, dict]:
+    """A question about the ticker's latest 10-K, answered with quotes from it. The posted JSON is {"ticker", "q",
+    "history"}, where history is the earlier exchanges on the same filing, oldest first, as {"q", "a"}."""
+    status, data = _posted_json(body, content_type)
+    if status != 200:
+        return status, data
+    data = data if isinstance(data, dict) else {}
+    text = lambda d, key, most: d[key].strip()[:most] if isinstance(d, dict) and isinstance(d.get(key), str) else ""
+    ticker, question = text(data, "ticker", 20).upper().replace(".", "-"), text(data, "q", 2000)
+    if not ticker or not question:
         return 400, {"error": "Enter a ticker and a question."}
-    return _with_filing(_ticker(query), fetch, lambda f: answer(f, q["q"][:2000]))
+    earlier = data.get("history") if isinstance(data.get("history"), list) else []
+    history = [{"q": text(h, "q", 2000), "a": text(h, "a", 6000)} for h in earlier]
+    history = [h for h in history if h["q"] and h["a"]][-MAX_EXCHANGES:]  # the APIs refuse an empty turn
+    return _with_filing(ticker, fetch, lambda f: answer(f, question, history=history))
+
+
+def _posted_json(body: bytes, content_type: str) -> tuple[int, object]:
+    """(200, the data) or (status, {"error"}). Only application/json is taken: any web page can send a plain-text POST
+    to localhost without asking, but for JSON the browser must ask first, and this server never agrees, so other
+    sites can't overwrite the watchlists or spend the AI key."""
+    if content_type.split(";")[0].strip().lower() != "application/json":
+        return 415, {"error": "Send this as application/json."}
+    try:
+        return 200, json.loads(body)
+    except (ValueError, UnicodeDecodeError):
+        return 400, {"error": "That isn't valid JSON."}
+
+
+def _gemini_wait(e) -> int | None:
+    """Seconds until Gemini's per-minute limit lets another request in, or None if it's the daily one, or it doesn't
+    say. The free tier takes 250,000 tokens a minute, and one filing can be over 100,000."""
+    try:
+        details = e.details["error"]["details"]
+        if any("PerDay" in v["quotaId"] for d in details for v in d.get("violations", [])):
+            return None
+        wait = next(float(d["retryDelay"].rstrip("s")) for d in details if "retryDelay" in d)
+        return math.ceil(wait) + 1 if 0 <= wait <= 90 else None
+    except (KeyError, TypeError, ValueError, AttributeError, StopIteration):
+        return None
 
 
 def _with_filing(ticker: str, fetch, work) -> tuple[int, dict]:
@@ -147,6 +184,8 @@ def _with_filing(ticker: str, fetch, work) -> tuple[int, dict]:
     except anthropic.APIError as e:
         return 502, {"error": f"Claude API error: {e.message}"}
     except gemini_errors.APIError as e:
+        if e.code == 429 and (wait := _gemini_wait(e)):
+            return 429, {"error": f"Gemini's free tier is full for this minute. Try again in {wait} seconds.", "retry_after": wait}
         if e.code == 429:
             return 429, {"error": "Gemini's free-tier limit is used up for now. Wait a minute (or until tomorrow for the daily cap)."}
         if e.code in (400, 401, 403) and "key" in str(e.message).lower():
@@ -314,15 +353,10 @@ def handle_watchlists(path=watchlist.PATH) -> tuple[int, dict]:
 
 
 def handle_save_watchlists(body: bytes, content_type: str, path=watchlist.PATH) -> tuple[int, dict]:
-    """Replace all watchlists with the posted JSON. Only application/json is taken: any web page can send a
-    plain-text POST to localhost without asking, but for JSON the browser must ask first, and this server never
-    agrees, so other sites can't overwrite the lists."""
-    if content_type.split(";")[0].strip().lower() != "application/json":
-        return 415, {"error": "Send the watchlists as application/json."}
-    try:
-        data = json.loads(body)
-    except (ValueError, UnicodeDecodeError):
-        return 400, {"error": "That isn't valid JSON."}
+    """Replace all watchlists with the posted JSON."""
+    status, data = _posted_json(body, content_type)
+    if status != 200:
+        return status, data
     try:
         return 200, watchlist.save(data, path)
     except ValueError as e:
@@ -331,16 +365,17 @@ def handle_save_watchlists(body: bytes, content_type: str, path=watchlist.PATH) 
 
 class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
-        url = urlparse(self.path)
-        if url.path != "/api/watchlists":
+        handlers = {"/api/watchlists": handle_save_watchlists, "/api/ask": handle_ask}
+        handle = handlers.get(urlparse(self.path).path)
+        if not handle:
             return self._send(404, "text/plain", b"Not found")
         try:
             length = int(self.headers.get("Content-Length", 0))
         except ValueError:
             length = -1
-        if not 0 <= length <= 64_000:  # 20 lists of 50 tickers is well under this
+        if not 0 <= length <= 64_000:  # 20 lists of 50 tickers, or 7 questions with their answers, is under this
             return self._send(413, "application/json", json.dumps({"error": "Too large."}).encode())
-        status, body = handle_save_watchlists(self.rfile.read(length), self.headers.get("Content-Type", ""))
+        status, body = handle(self.rfile.read(length), self.headers.get("Content-Type", ""))
         self._send(status, "application/json", json.dumps(body).encode())
 
     def do_GET(self):
@@ -386,9 +421,6 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, "text/html; charset=utf-8", (PAGE.parent / "compare.html").read_bytes())
         elif url.path == "/stock":
             self._send(200, "text/html; charset=utf-8", (PAGE.parent / "stock.html").read_bytes())
-        elif url.path == "/api/ask":
-            status, body = handle_ask(url.query)
-            self._send(status, "application/json", json.dumps(body).encode())
         elif url.path == "/":
             self._send(200, "text/html; charset=utf-8", PAGE.read_bytes())
         else:

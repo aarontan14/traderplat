@@ -76,17 +76,33 @@ def provider() -> str:
     return os.environ.get("LLM_PROVIDER") or ("gemini" if gemini_key and not os.environ.get("ANTHROPIC_API_KEY") else "claude")
 
 
-def ask(filing: dict, question: str, client=None) -> dict:
-    """One question about one filing. Returns the answer as text pieces, each with the passages it cites."""
-    return {**(_ask_gemini if provider() == "gemini" else _ask_claude)(filing, question, client), "provider": provider()}
+# Added only to follow-ups, so a first question is asked exactly as the evals measured it.
+FOLLOW_UP = (" The question may refer to earlier ones in this conversation. Earlier answers may contain mistakes: look "
+             "every figure up in the filing again, and quote only the filing, never an earlier answer.")
 
 
-def _ask_claude(filing: dict, question: str, client=None) -> dict:
+def ask(filing: dict, question: str, client=None, history: list[dict] = ()) -> dict:
+    """One question about one filing. Returns the answer as text pieces, each with the passages it cites.
+    `history` is the earlier exchanges, oldest first, as {"q": question, "a": the answer's text}."""
+    return {**(_ask_gemini if provider() == "gemini" else _ask_claude)(filing, question, client, history), "provider": provider()}
+
+
+def _ask_claude(filing: dict, question: str, client=None, history: list[dict] = ()) -> dict:
     # Why the whole filing instead of retrieval (chunk, embed, search): a 10-K is ~100-150K tokens, well
     # inside the 1M context, so nothing can be missed by a bad search. Caching the filing makes follow-up
     # questions ~20x cheaper on input. Retrieval would matter across many filings at once.
-    # shortcut: each question stands alone (no memory of earlier ones); keep the conversation to add follow-ups.
+    # The filing stays at the start of the conversation, so follow-ups still find it in the cache.
     client = client or anthropic.Anthropic()
+    turns = [turn for h in history for turn in (("user", h["q"]), ("assistant", h["a"]))] + [("user", question)]
+    messages = [{"role": role, "content": [{"type": "text", "text": text}]} for role, text in turns]
+    if history:  # beside the question, not in the system prompt, where it would change the cached part
+        messages[-1]["content"].append({"type": "text", "text": FOLLOW_UP.strip()})
+    messages[0]["content"].insert(0, {
+        "type": "document",
+        "source": {"type": "text", "media_type": "text/plain", "data": filing["text"]},
+        "title": f"{filing['name']} 10-K filed {filing['filed']}",
+        "citations": {"enabled": True},
+        "cache_control": {"type": "ephemeral"}})
     response = client.beta.messages.create(
         model=MODEL,
         max_tokens=16000,
@@ -94,14 +110,7 @@ def _ask_claude(filing: dict, question: str, client=None) -> dict:
         betas=["server-side-fallback-2026-07-01"],
         fallbacks="default",  # if a safety check declines, the API retries on a fallback model
         system=SYSTEM,
-        messages=[{"role": "user", "content": [
-            {"type": "document",
-             "source": {"type": "text", "media_type": "text/plain", "data": filing["text"]},
-             "title": f"{filing['name']} 10-K filed {filing['filed']}",
-             "citations": {"enabled": True},
-             "cache_control": {"type": "ephemeral"}},
-            {"type": "text", "text": question},
-        ]}],
+        messages=messages,
     )
     if response.stop_reason == "refusal":
         raise SystemExit("Claude declined to answer that question.")
@@ -130,7 +139,7 @@ GEMINI_SCHEMA = {"type": "object", "properties": {"parts": {"type": "array", "it
     "required": ["text", "quotes"]}}}, "required": ["parts"]}
 
 
-def _ask_gemini(filing: dict, question: str, client=None) -> dict:
+def _ask_gemini(filing: dict, question: str, client=None, history: list[dict] = ()) -> dict:
     """Same answer shape as Claude's. Gemini has no citation feature, so it's asked to copy the supporting
     passages word for word, and the code keeps only those it can find in the filing."""
     from google import genai  # imported here so the Claude path doesn't need Google's SDK
@@ -142,10 +151,13 @@ def _ask_gemini(filing: dict, question: str, client=None) -> dict:
         # at once, and the page tells the user to wait.
         client = genai.Client(http_options={"timeout": 180_000, "retry_options": {
             "attempts": 3, "max_delay": 10, "http_status_codes": [500, 502, 503, 504]}})
+    turns = [turn for h in history for turn in (("user", h["q"]), ("model", h["a"]))] + [("user", question)]
+    contents = [{"role": role, "parts": [{"text": text}]} for role, text in turns]
+    contents[0]["parts"].insert(0, {"text": f"{filing['name']} 10-K filed {filing['filed']}:\n\n{filing['text']}"})
     response = client.models.generate_content(
         model=GEMINI_MODEL,
-        contents=[f"{filing['name']} 10-K filed {filing['filed']}:\n\n{filing['text']}", question],
-        config={"system_instruction": SYSTEM + " Split the answer into short pieces. For each piece, copy the "
+        contents=contents,
+        config={"system_instruction": SYSTEM + (FOLLOW_UP if history else "") + " Split the answer into short pieces. For each piece, copy the "
                 "sentences or table rows from the filing that support it, word for word, into its quotes.",
                 "response_mime_type": "application/json", "response_json_schema": GEMINI_SCHEMA},
     )

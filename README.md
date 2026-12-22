@@ -13,7 +13,7 @@ A stock research app that runs on your own machine and is built on US companies'
 | ![Insights page showing a watchlist of six stocks](docs/insights.png) | ![Earnings page showing one week of reports](docs/earnings.png) |
 | **Insights** (`/insights`): your watchlists, then stocks grouped by theme. Each card shows the price, a one-year chart, P/E, free cash flow yield and revenue growth. Watchlist cards also show the cash flow model's estimate, from bear to bull. | **Earnings** (`/earnings`): when companies report, what they reported and when they report next. It opens on your watchlists, if you have any. |
 | ![Screener page with filters and a table of companies](docs/screener.png) | ![Valuation page for Coca-Cola with bear, base and bull cases](docs/valuation.png) |
-| **Screener** (`/screener`): companies that file a 10-K, filtered on revenue, growth, margins and net cash. The top 50 results also get market cap, P/E and FCF yield. | **Valuation** (`/`): a discounted cash flow model with bear, base and bull cases and an estimated discount rate. You can also ask questions of the latest 10-K. |
+| **Screener** (`/screener`): companies that file a 10-K, filtered on revenue, growth, margins and net cash. The top 50 results also get market cap, P/E and FCF yield. | **Valuation** (`/`): a discounted cash flow model with bear, base and bull cases and an estimated discount rate. You can also ask questions of the latest 10-K, and follow up on the answers. |
 
 **Compare** (`/compare`): up to four companies side by side, with total return on one chart and a table of ratios and value estimates.
 
@@ -172,7 +172,8 @@ Watchlists live in `watchlists.json` beside the app, not in the browser. They su
 - Prices come from an unofficial Yahoo Finance endpoint, which can change without notice.
 - Insider trades cover shares, not options, and leave out amended filings (4/A), so a corrected trade shows as first filed. A company with more than 100 Form 4s in 180 days shows the latest 100, and the page says so.
 - The theme list is fixed, in `themes.json`.
-- Each filing question stands alone; there's no follow-up memory yet.
+- A filing chat remembers its last six questions, until you change company or reload the page. The accuracy tests cover first questions only.
+- Every question sends the whole filing again. Gemini's free tier takes 250,000 tokens a minute, so after a long filing the next question can wait up to a minute; the page counts down and retries by itself.
 
 ## Layout
 
