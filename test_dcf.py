@@ -14,9 +14,11 @@ def offline_market_data(monkeypatch):
     """Tests never reach Yahoo or the Treasury: market data looks unavailable unless a test says otherwise."""
     import server
     server._markets.clear()
+    server._wide.clear()
 
-    def offline(ticker):
+    def offline(*args):
         raise requests.ConnectionError("offline in tests")
+    monkeypatch.setattr(server, "market_wide", offline)
     monkeypatch.setattr(server, "market_inputs", offline)
 
 from dcf import Inputs, Scenario, growth_rates, implied_growth, present_values, sensitivity, value_per_share
@@ -337,8 +339,8 @@ def test_parse_treasury_csv_takes_newest_10_year_yield():
 
 def test_api_estimates_wacc_from_market_data_unless_discount_is_given(monkeypatch):
     import server
-    monkeypatch.setattr(server, "market_inputs",
-                        lambda t: {"risk_free": 0.04, "rf_date": "2026-12-17", "beta": 1.2})
+    monkeypatch.setattr(server, "market_wide", lambda: {"risk_free": 0.04, "rf_date": "2026-12-17"})
+    monkeypatch.setattr(server, "market_inputs", lambda t, wide: {**wide, "beta": 1.2})
     fetch = lambda t: ("Test Co", _facts())
     # No debt in _facts(), so WACC = cost of equity = 4% + 1.2 x 5% = 10%.
     status, body = server.handle_query("ticker=tst&price=50", fetch)
@@ -1054,12 +1056,69 @@ def test_retry_waits_out_overload_and_rate_limits_but_not_other_errors(monkeypat
     assert len(waits) == call_waits  # the last, a bad request, wasn't retried
 
 
+# --- Share classes and market-wide inputs ---
+
+def test_share_classes_work_with_a_dot_or_a_dash(monkeypatch):
+    import edgar
+    from server import _cache, handle_query
+    monkeypatch.setattr(edgar, "_get", lambda url: {"0": {"ticker": "BRK-B", "cik_str": 1, "title": "Berkshire"}})
+    assert edgar._company("brk.b")["title"] == edgar._company("BRK-B")["title"] == "Berkshire"
+    _cache.clear()
+    asked = []
+    for t in ("tst.b", "TST-B"):
+        assert handle_query(f"ticker={t}&price=50", lambda t: asked.append(t) or ("Test Co", _facts()))[0] == 200
+    assert asked == ["TST-B"]  # one company, downloaded once
+
+
+def test_finnhub_dates_are_found_for_share_classes(monkeypatch):
+    import server
+    seen = []
+    monkeypatch.setattr(server, "from_calendar", lambda entry, *a: seen.append(entry))
+    filings = ("Test Co", 1, {"form": [], "filingDate": [], "items": [], "reportDate": [], "acceptanceDateTime": []})
+    server.handle_earnings("ticker=TST.C", lambda t: filings, lambda t: ("Test Co", _facts()), lambda: ({"TST.C": "entry"}, "Finnhub"))
+    assert seen == ["entry"]  # Finnhub writes share classes with a dot
+
+
+def test_market_wide_inputs_are_fetched_once_and_a_failure_is_soon_retried(monkeypatch):
+    import server
+    from concurrent.futures import ThreadPoolExecutor
+    fetched, clock, up = [], [1000.0], [True]
+    monkeypatch.setattr(server, "market_wide", lambda: fetched.append(1) or {"risk_free": 0.04})
+    monkeypatch.setattr(server.time, "monotonic", lambda: clock[0])
+
+    def inputs(ticker, wide):
+        if not up[0]:
+            raise SystemExit("down")
+        return wide | {"beta": 1.0}
+    monkeypatch.setattr(server, "market_inputs", inputs)
+    with ThreadPoolExecutor(8) as pool:
+        assert all(pool.map(server._market, [f"T{i}" for i in range(20)]))
+    assert len(fetched) == 1
+
+    def down():
+        fetched.append(1)
+        raise requests.ConnectionError("down")
+    monkeypatch.setattr(server, "market_wide", down)
+    server._wide.clear()
+    with ThreadPoolExecutor(8) as pool:
+        assert not any(pool.map(server._market, [f"U{i}" for i in range(20)]))
+    assert len(fetched) == 2  # one failed try for all of them, not one each
+    monkeypatch.setattr(server, "market_wide", lambda: {"risk_free": 0.04})
+    server._wide.clear()
+    up[0] = False
+    assert server._market("NEW") is None
+    up[0] = True
+    assert server._market("NEW") is None  # not retried on every request
+    clock[0] += 61
+    assert server._market("NEW")["beta"] == 1.0
+
+
 # --- Watchlists ---
 
 def test_clean_watchlists_tidies_tickers_and_names():
     from watchlist import clean
     got = clean({"  Tech  ": ["aapl", " msft ", "AAPL", "brk.b"], "Empty": []})
-    assert got == {"Tech": ["AAPL", "MSFT", "BRK.B"], "Empty": []}
+    assert got == {"Tech": ["AAPL", "MSFT", "BRK-B"], "Empty": []}
 
 
 @pytest.mark.parametrize("bad, why", [

@@ -198,7 +198,7 @@ document.querySelectorAll(".toggle button").forEach(b => b.addEventListener("cli
 }));
 
 async function load() {
-  const ticker = form.ticker.value.trim().toUpperCase(), mine = ++seq;
+  const ticker = form.ticker.value.trim().toUpperCase().replaceAll(".", "-"), mine = ++seq;
   history.replaceState(null, "", "/stock?ticker=" + encodeURIComponent(ticker));
   $("nav-dcf").href = "/?ticker=" + encodeURIComponent(ticker);
   $("error").hidden = true;

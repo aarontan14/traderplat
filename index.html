@@ -265,6 +265,7 @@ document.addEventListener("mousemove", e => {
 });
 
 form.addEventListener("submit", e => { e.preventDefault(); update(); });
+if (startTicker) update();
 form.addEventListener("input", e => {
   if (e.target.type !== "range") return;
   if (e.target.name === "growth") growthTouched = true;

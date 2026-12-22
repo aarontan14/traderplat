@@ -11,7 +11,7 @@ A stock research app that runs on your own machine and is built on US companies'
 | | |
 |---|---|
 | ![Insights page showing a watchlist of six stocks](docs/insights.png) | ![Earnings page showing one week of reports](docs/earnings.png) |
-| **Insights** (`/insights`): your watchlists, then stocks grouped by theme. Each card shows the price, a one-year chart, P/E, free cash flow yield and revenue growth. | **Earnings** (`/earnings`): when companies report, what they reported and when they report next. It opens on your watchlists, if you have any. |
+| **Insights** (`/insights`): your watchlists, then stocks grouped by theme. Each card shows the price, a one-year chart, P/E, free cash flow yield and revenue growth. Watchlist cards also show the cash flow model's estimate, from bear to bull. | **Earnings** (`/earnings`): when companies report, what they reported and when they report next. It opens on your watchlists, if you have any. |
 | ![Screener page with filters and a table of companies](docs/screener.png) | ![Valuation page for Coca-Cola with bear, base and bull cases](docs/valuation.png) |
 | **Screener** (`/screener`): companies that file a 10-K, filtered on revenue, growth, margins and net cash. The top 50 results also get market cap, P/E and FCF yield. | **Valuation** (`/`): a discounted cash flow model with bear, base and bull cases and an estimated discount rate. You can also ask questions of the latest 10-K. |
 
@@ -120,6 +120,10 @@ An overview takes up to a minute and, with Claude, about $0.30, so each one is s
 ### Insider trades from Form 4
 
 Each Form 4 is a small XML file, read once and kept until the server restarts. Only purchases and sales (codes P and S) are listed. Most other lines are stock grants, option exercises and shares withheld for tax, which say little about what the person thinks of the price, so they're only counted. The many price lines of one order are added into one row per day and share class, with the average price. A trade whose price is only in a footnote shows no value, and the page says it's left out of the totals. Form 4s that the company filed about *other* companies' shares are skipped.
+
+### Value estimates on watchlist cards
+
+Each watchlist card shows the base case from the cash flow model and the bear-to-bull range, because the middle figure alone would look more certain than the model is. The model leans cautious, taking the lower of two past growth rates, so an estimate well below the price is common and isn't a reason to sell. If a company can't be valued, the card says why: Intel's free cash flow after stock compensation averages below zero over three years, and the data has no usable free cash flow for JPMorgan. Themes don't show estimates, since each one costs an extra price request. The Treasury yield and S&P 500 history are fetched once an hour and shared, rather than once per stock.
 
 ### Watchlists in a file, saved whole
 

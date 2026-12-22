@@ -18,7 +18,7 @@ from google.genai import errors as gemini_errors
 from edgar import fetch_facts
 from price import fetch_daily, fetch_price, fetch_weekly_closes
 from filing import ask, brief, brief_version, find_10k, latest_10k
-from main import analyse, market_inputs
+from main import analyse, market_inputs, market_wide
 from earnings import fetch_calendar, from_calendar, next_report, report_dates, with_results
 from edgar import fetch_submissions
 from stock import analyse_stock, series
@@ -43,16 +43,43 @@ _screen_lock = threading.Lock()
 _markets: dict[str, tuple[float, dict | None]] = {}  # ticker -> (fetched at, CAPM inputs or None if unavailable)
 
 
+_wide: list = []  # [fetched at, the CAPM inputs every stock shares, or None if unavailable]
+_wide_lock = threading.Lock()  # a watchlist values its stocks in parallel; only one request may fetch these
+
+
+def _ticker(query: str) -> str:
+    """The ticker in a query, as the SEC and Yahoo write it: "brk.b" becomes BRK-B."""
+    return parse_qs(query).get("ticker", [""])[0].strip().upper().replace(".", "-")
+
+
+MARKET_ERRORS = (requests.RequestException, SystemExit, KeyError, IndexError, TypeError, ValueError, ZeroDivisionError)
+
+
+def _market_wide() -> dict | None:
+    """Kept an hour; a failure only a minute, so in an outage a page's stocks don't each wait for their own timeout."""
+    with _wide_lock:
+        if not _wide or time.monotonic() - _wide[0] > (3600 if _wide[1] else 60):
+            try:
+                data = market_wide()
+            except MARKET_ERRORS:
+                data = None
+            _wide[:] = [time.monotonic(), data]
+        return _wide[1]
+
+
 def _market(ticker: str) -> dict | None:
     """CAPM inputs for an hour, so slider moves don't refetch. None if the data can't be had: the
-    analysis then falls back to a 9% discount rate and says so, rather than failing the whole page."""
-    if time.monotonic() - _markets.get(ticker, (-1e9,))[0] > 3600:
+    analysis then falls back to a 9% discount rate and says so, rather than failing the whole page. A failure is
+    kept only a minute, so a brief outage doesn't leave a stock on 9% for an hour."""
+    at, data = _markets.get(ticker, (-1e9, None))
+    if time.monotonic() - at > (3600 if data else 60):
         try:
-            data = market_inputs(ticker)
-        except (requests.RequestException, SystemExit, KeyError, TypeError, ValueError, ZeroDivisionError):
+            wide = _market_wide()
+            data = market_inputs(ticker, wide) if wide else None
+        except MARKET_ERRORS:
             data = None
         _markets[ticker] = (time.monotonic(), data)
-    return _markets[ticker][1]
+    return data
 
 
 def handle_query(query: str, fetch=fetch_facts, quote=fetch_price) -> tuple[int, dict]:
@@ -66,7 +93,7 @@ def handle_query(query: str, fetch=fetch_facts, quote=fetch_price) -> tuple[int,
         return 400, {"error": "Numbers only, please."}
     if not all(map(math.isfinite, nums.values())) or nums.get("price", 1) <= 0 or nums.get("shares", 1) <= 0:
         return 400, {"error": "Use ordinary numbers; price and share count must be above zero."}
-    ticker = q["ticker"].upper()
+    ticker = _ticker(query)
     num = lambda k, default=None: nums.get(k, default)
     try:
         if "price" in nums:
@@ -97,7 +124,7 @@ def handle_ask(query: str, fetch=latest_10k, answer=ask) -> tuple[int, dict]:
     q = {k: v[0].strip() for k, v in parse_qs(query).items() if v[0].strip()}
     if "ticker" not in q or "q" not in q:
         return 400, {"error": "Enter a ticker and a question."}
-    return _with_filing(q["ticker"].upper(), fetch, lambda f: answer(f, q["q"][:2000]))
+    return _with_filing(_ticker(query), fetch, lambda f: answer(f, q["q"][:2000]))
 
 
 def _with_filing(ticker: str, fetch, work) -> tuple[int, dict]:
@@ -135,7 +162,7 @@ def handle_brief(query: str, fetch=latest_10k, write=brief, subs=fetch_submissio
     """Overview, bull case and bear case from the ticker's latest 10-K, with quotes. A brief costs up to ~$0.30, so
     it's saved and written again only for a newer 10-K, or a different model or prompt. If that fails, the saved
     one is shown with a note saying why."""
-    ticker = parse_qs(query).get("ticker", [""])[0].strip().upper()
+    ticker = _ticker(query)
     if not watchlist.TICKER.fullmatch(ticker):  # it becomes part of a file name
         return 400, {"error": "Enter a ticker."}
     saved, current = _briefs.get(ticker) or overviews.load(ticker, folder), version()
@@ -162,7 +189,7 @@ def handle_brief(query: str, fetch=latest_10k, write=brief, subs=fetch_submissio
 
 def handle_stock(query: str, fetch=fetch_facts, quote=fetch_price, closes=fetch_weekly_closes) -> tuple[int, dict]:
     """Stock analysis page: ratios, quarterly/TTM/annual series and two years of weekly prices."""
-    ticker = parse_qs(query).get("ticker", [""])[0].strip().upper()
+    ticker = _ticker(query)
     if not ticker:
         return 400, {"error": "Enter a ticker."}
     try:
@@ -206,7 +233,7 @@ def _recent_filings(ticker: str, subs) -> tuple[str, int, dict]:
 
 def handle_earnings(query: str, subs=fetch_submissions, fetch=fetch_facts, calendar=upcoming) -> tuple[int, dict]:
     """Earnings page: past results releases with what was reported, and the expected next one."""
-    ticker = parse_qs(query).get("ticker", [""])[0].strip().upper()
+    ticker = _ticker(query)
     if not ticker:
         return 400, {"error": "Enter a ticker."}
     try:
@@ -216,7 +243,7 @@ def handle_earnings(query: str, subs=fetch_submissions, fetch=fetch_facts, calen
         reports = with_results(report_dates(recent), series(_cache[ticker][1]))
         entries, note = calendar()
         return 200, {"name": name, "ticker": ticker, "reports": reports[:8], "calendar_note": note,
-                     "next": from_calendar(entries.get(ticker), reports, next_report(reports))}
+                     "next": from_calendar(entries.get(ticker) or entries.get(ticker.replace("-", ".")), reports, next_report(reports))}
     except (SystemExit, ValueError) as e:
         return 400, {"error": str(e)}
     except requests.RequestException:
@@ -225,7 +252,7 @@ def handle_earnings(query: str, subs=fetch_submissions, fetch=fetch_facts, calen
 
 def handle_insiders(query: str, subs=fetch_submissions) -> tuple[int, dict]:
     """Insiders' purchases and sales over the last 180 days."""
-    ticker = parse_qs(query).get("ticker", [""])[0].strip().upper()
+    ticker = _ticker(query)
     if not ticker:
         return 400, {"error": "Enter a ticker."}
     try:
@@ -249,7 +276,7 @@ def handle_screen(fetch=fetch_screen) -> tuple[int, dict]:
 
 def handle_prices(query: str, quote=fetch_price) -> tuple[int, dict]:
     """Prices for the screen's top results. Capped at 50: Yahoo is unofficial, so the app asks for little."""
-    tickers = [t.strip().upper() for t in parse_qs(query).get("tickers", [""])[0].split(",") if t.strip()]
+    tickers = [t.strip().upper().replace(".", "-") for t in parse_qs(query).get("tickers", [""])[0].split(",") if t.strip()]
     if len(tickers) > 50:
         return 400, {"error": "At most 50 tickers."}
 
@@ -265,7 +292,7 @@ def handle_prices(query: str, quote=fetch_price) -> tuple[int, dict]:
 
 
 def handle_candles(query: str, daily=fetch_daily) -> tuple[int, dict]:
-    ticker = parse_qs(query).get("ticker", [""])[0].strip().upper()
+    ticker = _ticker(query)
     if not ticker:
         return 400, {"error": "Enter a ticker."}
     try:

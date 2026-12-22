@@ -80,12 +80,18 @@ def main():
           f" for 5 years, fading to {a.terminal:.1%} by year 10 ({a.discount:.1%} WACC).\n")
 
 
-def market_inputs(ticker: str) -> dict:
-    """10-year Treasury yield and the stock's beta against the S&P 500 (2 years of weekly returns)."""
+def market_wide() -> dict:
+    """The CAPM inputs every stock shares, so a page valuing many stocks can fetch them once."""
     from datetime import date
     risk_free, rf_date = fetch_risk_free(date.today().year)
-    return {"risk_free": risk_free, "rf_date": rf_date,
-            "beta": beta(fetch_weekly_closes(ticker), fetch_weekly_closes("^GSPC"))}
+    return {"risk_free": risk_free, "rf_date": rf_date, "index": fetch_weekly_closes("^GSPC")}
+
+
+def market_inputs(ticker: str, wide: dict | None = None) -> dict:
+    """10-year Treasury yield and the stock's beta against the S&P 500 (2 years of weekly returns)."""
+    wide = wide or market_wide()
+    return {"risk_free": wide["risk_free"], "rf_date": wide["rf_date"],
+            "beta": beta(fetch_weekly_closes(ticker), wide["index"])}
 
 
 def analyse(name: str, facts: dict, price: float, growth: float | None = None, discount: float | None = None,
@@ -94,7 +100,8 @@ def analyse(name: str, facts: dict, price: float, growth: float | None = None, d
     With no discount rate given, WACC comes from `market` (see market_inputs), or 9% if that is missing."""
     inp, history, notes = extract_inputs(facts, shares)
     if inp.fcf <= 0:
-        raise SystemExit(f"{name} has negative free cash flow; a DCF on it isn't meaningful.")
+        raise SystemExit(f"{name}'s free cash flow after stock compensation is negative ({notes['fcf_method']}); "
+                         "a DCF on it isn't meaningful.")
     wacc_parts = None
     if discount is not None:
         discount_note = "set by you"

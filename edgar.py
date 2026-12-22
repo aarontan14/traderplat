@@ -11,8 +11,9 @@ HEADERS = {"User-Agent": os.environ.get("SEC_USER_AGENT", "dcf-prototype contact
 
 
 def _company(ticker: str) -> dict:
+    ticker = ticker.upper().replace(".", "-")  # the SEC writes share classes with a dash: BRK.B is BRK-B
     tickers = _get("https://www.sec.gov/files/company_tickers.json")
-    match = next((c for c in tickers.values() if c["ticker"] == ticker.upper()), None)
+    match = next((c for c in tickers.values() if c["ticker"] == ticker), None)
     if match is None:
         raise SystemExit(f"Unknown ticker: {ticker}")
     return match
