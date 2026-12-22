@@ -171,15 +171,20 @@ def upcoming() -> tuple[dict, str]:
         return _calendar[1], _calendar[2]
 
 
+def _recent_filings(ticker: str, subs) -> tuple[str, int, dict]:
+    """Name, CIK and recent-filings table, kept an hour."""
+    if ticker not in _submissions or time.time() - _submissions[ticker][0] > 3600:
+        _submissions[ticker] = (time.time(), subs(ticker))
+    return _submissions[ticker][1]
+
+
 def handle_earnings(query: str, subs=fetch_submissions, fetch=fetch_facts, calendar=upcoming) -> tuple[int, dict]:
     """Earnings page: past results releases with what was reported, and the expected next one."""
     ticker = parse_qs(query).get("ticker", [""])[0].strip().upper()
     if not ticker:
         return 400, {"error": "Enter a ticker."}
     try:
-        if ticker not in _submissions or time.time() - _submissions[ticker][0] > 3600:
-            _submissions[ticker] = (time.time(), subs(ticker))
-        name, _, recent = _submissions[ticker][1]
+        name, _, recent = _recent_filings(ticker, subs)
         if ticker not in _cache:
             _cache[ticker] = fetch(ticker)
         reports = with_results(report_dates(recent), series(_cache[ticker][1]))
