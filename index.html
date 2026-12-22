@@ -63,9 +63,16 @@
   details table { border-collapse: collapse; margin-top: 6px; font-variant-numeric: tabular-nums; }
   details td, details th { padding: 2px 10px 2px 0; text-align: right; }
   .ask { margin-top: 12px; }
+  .ask-head { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; }
+  .plain { color: var(--accent); background: none; padding: 0; font-size: 12px; }
+  button:disabled { opacity: .55; cursor: default; }
   #ask-form { display: flex; gap: 8px; }
   #ask-form input { flex: 1; width: auto; }
-  .answer { margin-top: 12px; white-space: pre-wrap; }
+  .exchange + .exchange { margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--border); }
+  #thread:not(:empty) { margin-top: 16px; }
+  #thread:not(:empty) + #ask-form { margin-top: 16px; }
+  .question { font-weight: 600; overflow-wrap: anywhere; }
+  .answer { margin-top: 6px; white-space: pre-wrap; }
   .answer sup { color: var(--accent); font-weight: 600; }
   .quotes { margin: 10px 0 0; padding-left: 22px; color: var(--ink-2); font-size: 12px; }
   .quotes li { margin-bottom: 6px; white-space: pre-wrap; }
@@ -115,15 +122,14 @@
       </div>
     </div>
     <div class="card ask">
-      <h2>Ask the latest 10-K</h2>
+      <div class="ask-head"><h2>Ask the latest 10-K</h2><button type="button" class="plain" id="ask-clear" hidden>Start over</button></div>
+      <div id="thread" aria-live="polite"></div>
       <form id="ask-form">
-        <input type="text" name="q" maxlength="2000" autocomplete="off"
+        <input type="text" name="q" aria-label="Question about the filing" maxlength="2000" autocomplete="off"
                placeholder="e.g. What are the biggest risks? How much debt matures next year?">
         <button>Ask</button>
       </form>
       <div class="facts" id="ask-meta"></div>
-      <div class="answer" id="answer"></div>
-      <ol class="quotes" id="quotes"></ol>
     </div>
   </div>
 </main>
@@ -158,6 +164,7 @@ function update() {
     $("results").hidden = !!data.error;
     if (data.error) { $("error").textContent = data.error; return; }
     lastTicker = ticker;
+    if (threadTicker && threadTicker !== ticker) clearThread();  // the answers were about another company
     render(data);
   };
   fetch("/api/dcf?" + q).then(r => r.json()).then(show, () => show({ error: "The local server didn't answer. Is server.py running?" }));
@@ -279,28 +286,57 @@ form.addEventListener("input", e => {
   if (!form.price.value || +form.price.value > 0) { clearTimeout(timer); timer = setTimeout(update, 120); }
 });
 
-// Filing chat: answers cite the filing; each superscript number points to a quoted passage below.
+// Filing chat: answers cite the filing; each superscript number points to a quoted passage below it.
 const esc = t => t.replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
-let askSeq = 0;
-$("ask-form").addEventListener("submit", async e => {
+// The page keeps the conversation and sends it along with each follow-up; a new company starts a new one.
+let askSeq = 0, thread = [], threadTicker = "";
+const askForm = $("ask-form"), firstHint = askForm.q.placeholder;
+function clearThread() {
+  askSeq++; thread = []; threadTicker = "";
+  $("thread").innerHTML = ""; $("ask-meta").textContent = "";
+  $("ask-clear").hidden = true; askForm.q.placeholder = firstHint;
+  askForm.querySelector("button").disabled = false;
+}
+$("ask-clear").addEventListener("click", () => { clearThread(); askForm.q.focus(); });
+askForm.addEventListener("submit", async e => {
   e.preventDefault();
-  const q = e.target.q.value.trim(), ticker = form.ticker.value.trim();
-  if (!q || !ticker) return;
+  const q = askForm.q.value.trim(), ticker = form.ticker.value.trim().toUpperCase(), button = askForm.querySelector("button");
+  if (!q || !ticker || button.disabled) return;
+  if (ticker !== threadTicker) clearThread();
+  threadTicker = ticker;
   const mine = ++askSeq;
-  $("ask-meta").textContent = "Reading the filing… the first question on a company takes up to a minute.";
-  $("answer").innerHTML = ""; $("quotes").innerHTML = "";
+  button.disabled = true;
+  $("ask-meta").textContent = thread.length ? "Reading the filing again…" : "Reading the filing… the first question on a company takes up to a minute.";
   try {
-    const r = await fetch("/api/ask?" + new URLSearchParams({ ticker, q }));
-    const d = await r.json();
-    if (mine !== askSeq) return;
-    if (!r.ok) { $("ask-meta").textContent = d.error; return; }
+    let r, d;
+    for (let tries = 0; ; tries++) {
+      r = await fetch("/api/ask", { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ticker, q, history: thread }) });
+      d = await r.json();
+      if (mine !== askSeq) return;
+      if (!d.retry_after || tries === 2) break;
+      $("ask-clear").hidden = false;  // the way out of waiting
+      for (let left = d.retry_after; left > 0; left--) {  // each question sends the whole filing, which fills the free tier fast
+        $("ask-meta").textContent = `Gemini's free tier is full for this minute. Trying again in ${left} s…`;
+        await new Promise(done => setTimeout(done, 1000));
+        if (mine !== askSeq) return;
+      }
+      $("ask-meta").textContent = "Reading the filing again…";
+    }
+    if (!r.ok) { $("ask-meta").textContent = d.error; return; }  // the question stays in the box, to try again
     const quotes = [];
-    $("answer").innerHTML = d.parts.map(p => esc(p.text) + p.quotes.map(qt =>
-      `<sup>[${quotes.push(qt)}]</sup>`).join("")).join("");
-    $("quotes").innerHTML = quotes.map(qt => `<li>&ldquo;${esc(qt)}&rdquo;</li>`).join("");
+    const answer = d.parts.map(p => esc(p.text) + p.quotes.map(qt => `<sup>[${quotes.push(qt)}]</sup>`).join("")).join("");
+    $("thread").insertAdjacentHTML("beforeend", `<div class="exchange"><div class="question">${esc(q)}</div><div class="answer">${answer}</div>` +
+      (quotes.length ? `<ol class="quotes">${quotes.map(qt => `<li>&ldquo;${esc(qt)}&rdquo;</li>`).join("")}</ol>` : "") + "</div>");
+    thread = [...thread, { q, a: d.parts.map(p => p.text).join("") }].slice(-6);  // the server uses the last six
+    if (askForm.q.value.trim() === q) askForm.q.value = "";
+    askForm.q.placeholder = "Ask a follow-up, e.g. And the year before?";
+    $("ask-clear").hidden = false;
     $("ask-meta").innerHTML = `From <a href="${esc(d.url)}" target="_blank" rel="noopener">${esc(d.name)} 10-K filed ${d.filed}</a>. Not investment advice.`;
   } catch {
     if (mine === askSeq) $("ask-meta").textContent = "Couldn't reach the local server.";
+  } finally {
+    if (mine === askSeq) button.disabled = false;
   }
 });
 </script>

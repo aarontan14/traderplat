@@ -390,21 +390,65 @@ def test_ask_sends_cached_cited_filing_and_returns_quotes():
     assert result["usage"] == {"input": 20, "cache_read": 60000, "cache_write": 0}
 
 
+def _ask_api(ticker, q, fetch, answer, **more):
+    import json, server
+    return server.handle_ask(json.dumps({"ticker": ticker, "q": q, **more}).encode(), "application/json", fetch, answer)
+
+
+def test_api_ask_passes_on_the_usable_part_of_the_conversation():
+    import server
+    server._filings.clear()
+    fetch = lambda t: {"name": "Test Co", "filed": "2026-11-03", "url": "u", "text": "t"}
+    got = []
+    answer = lambda f, q, history: got.append(history) or {"parts": []}
+    turns = [{"q": f"q{i}", "a": f"a{i}"} for i in range(9)]
+    assert _ask_api("brk.b", "x", fetch, answer, history=[*turns, {"q": "blank", "a": " "}, "junk", {"q": 5}])[0] == 200
+    assert got == [turns[-6:]] and list(server._filings) == ["BRK-B"]
+    assert _ask_api("tst", "x", fetch, answer, history="junk")[0] == 200 and got[1] == []
+    assert server.handle_ask(b'{"ticker":"TST","q":"x"}', "text/plain", fetch, answer)[0] == 415  # another site's page
+    assert server.handle_ask(b"[]", "application/json", fetch, answer)[0] == 400
+    assert server.handle_ask(b"{", "application/json", fetch, answer)[0] == 400 and len(got) == 2
+
+
+def test_follow_ups_send_the_conversation_after_the_filing(monkeypatch):
+    from types import SimpleNamespace as NS
+    import filing
+    f, history = {"name": "X", "filed": "2026-11-03", "text": "filing text"}, [{"q": "Revenue?", "a": "$5B"}]
+    sent = []
+    usage = NS(input_tokens=1, cache_read_input_tokens=0, cache_creation_input_tokens=0, prompt_token_count=1, cached_content_token_count=0)
+    reply = NS(stop_reason="end_turn", content=[], usage=usage, usage_metadata=usage, text='{"parts": []}')
+    create = lambda **kw: sent.append(kw) or reply
+    claude, gemini = NS(beta=NS(messages=NS(create=create))), NS(models=NS(generate_content=create))
+    monkeypatch.setenv("LLM_PROVIDER", "claude")
+    filing.ask(f, "And before?", claude, history)
+    m = sent[0]["messages"]
+    assert [x["role"] for x in m] == ["user", "assistant", "user"] and sent[0]["system"] == filing.SYSTEM
+    assert m[0]["content"][0]["type"] == "document" and m[0]["content"][1]["text"] == "Revenue?"
+    assert m[1]["content"][0]["text"] == "$5B" and m[2]["content"][0]["text"] == "And before?"
+    monkeypatch.setenv("LLM_PROVIDER", "gemini")
+    filing.ask(f, "And before?", gemini, history)
+    c = sent[1]["contents"]
+    assert [x["role"] for x in c] == ["user", "model", "user"] and "filing text" in c[0]["parts"][0]["text"]
+    assert c[2]["parts"] == [{"text": "And before?"}] and filing.FOLLOW_UP in sent[1]["config"]["system_instruction"]
+    filing.ask(f, "Revenue?", gemini)  # a first question is asked as the evals measured it
+    assert filing.FOLLOW_UP not in sent[2]["config"]["system_instruction"] and len(sent[2]["contents"]) == 1
+
+
 def test_api_ask_caches_the_filing_and_explains_missing_credentials():
     import server
     server._filings.clear()
     calls = []
     fetch = lambda t: calls.append(t) or {"name": "Test Co", "filed": "2026-11-03", "url": "u", "text": "t"}
-    answer = lambda f, q: {"parts": [{"text": f"re: {q}", "quotes": []}], "usage": {}}
-    status, body = server.handle_ask("ticker=tst&q=Revenue%3F", fetch, answer)
+    answer = lambda f, q, history: {"parts": [{"text": f"re: {q}", "quotes": []}], "usage": {}}
+    status, body = _ask_api("tst", "Revenue?", fetch, answer)
     assert status == 200 and body["parts"][0]["text"] == "re: Revenue?" and body["filed"] == "2026-11-03"
-    server.handle_ask("ticker=TST&q=again", fetch, answer)
+    _ask_api("TST", "again", fetch, answer)
     assert calls == ["TST"]  # second question reuses the downloaded filing
-    assert server.handle_ask("ticker=tst", fetch, answer)[0] == 400
+    assert _ask_api("tst", "", fetch, answer)[0] == 400
 
-    def no_creds(f, q):
+    def no_creds(f, q, history):
         raise TypeError("Could not resolve authentication method. Expected one of api_key...")
-    status, body = server.handle_ask("ticker=tst&q=x", fetch, no_creds)
+    status, body = _ask_api("tst", "x", fetch, no_creds)
     assert status == 503 and "ANTHROPIC_API_KEY" in body["error"]
 
 
@@ -625,7 +669,8 @@ def test_gemini_answer_is_parsed_and_unfounded_quotes_are_dropped(monkeypatch):
     result = ask(filing, "Revenue?", NS(models=FakeModels()))
     assert result["parts"] == [{"text": "Net sales were $478.8B.", "quotes": ["Total net sales | $ | 478,834"],
                                 "dropped": ["Made-up line here"]}]
-    assert "478,834" in sent["contents"][0] and sent["contents"][1] == "Revenue?"
+    [turn] = sent["contents"]
+    assert "478,834" in turn["parts"][0]["text"] and turn["parts"][1]["text"] == "Revenue?"
     assert result["usage"]["input"] == 60000 and result["provider"] == "gemini"
 
 
@@ -648,10 +693,27 @@ def test_api_explains_a_used_up_gemini_free_tier():
     server._filings.clear()
     fetch = lambda t: {"name": "Test Co", "filed": "2026-11-03", "url": "u", "text": "t"}
 
-    def limited(f, q):
+    def limited(f, q, history):
         raise errors.ClientError(429, {"error": {"code": 429, "message": "Resource exhausted", "status": "RESOURCE_EXHAUSTED"}})
-    status, body = server.handle_ask("ticker=tst&q=x", fetch, limited)
+    status, body = _ask_api("tst", "x", fetch, limited)
     assert status == 429 and "free-tier limit" in body["error"]
+
+
+def test_api_says_how_long_a_per_minute_gemini_limit_lasts():
+    import server
+    from google.genai import errors
+    server._filings.clear()
+    fetch = lambda t: {"name": "Test Co", "filed": "2026-11-03", "url": "u", "text": "t"}
+
+    def refused(quota, delay):
+        def answer(f, q, history):
+            raise errors.ClientError(429, {"error": {"code": 429, "message": "Quota", "status": "RESOURCE_EXHAUSTED", "details": [
+                {"@type": "Help"}, {"@type": "QuotaFailure", "violations": [{"quotaId": quota}]}, {"@type": "RetryInfo", "retryDelay": delay}]}})
+        return _ask_api("tst", "x", fetch, answer)
+    status, body = refused("GenerateContentInputTokensPerModelPerMinute-FreeTier", "39.2s")
+    assert status == 429 and body["retry_after"] == 41
+    assert "retry_after" not in refused("GenerateRequestsPerDayPerProjectPerModel-FreeTier", "39s")[1]
+    assert "retry_after" not in refused("PerMinute", "soon")[1]
 
 
 def test_insights_page_is_served_and_links_to_analysis():
