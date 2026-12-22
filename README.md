@@ -2,7 +2,7 @@
 
 [![Tests](https://github.com/aarontan14/traderplat/actions/workflows/tests.yml/badge.svg)](https://github.com/aarontan14/traderplat/actions/workflows/tests.yml)
 
-A stock research app that runs on your own machine and is built on US companies' SEC filings. It covers about 4,400 companies, values them with a cash flow model, and answers questions about their annual reports with quotes you can check. It's Python with no web framework, and pages with no build step.
+A stock research app that runs on your own machine and is built on US companies' SEC filings. It covers about 4,600 companies, values them with a cash flow model, and answers questions about their annual reports with quotes you can check. It's Python with no web framework, and pages with no build step.
 
 ![Analysis page for Coca-Cola: ratios, a daily price chart with moving averages, and quarterly charts](docs/analysis.png)
 
@@ -109,20 +109,20 @@ Finnhub's free plan returns at most 1,500 rows per call and keeps the latest dat
 
 So a Finnhub date one day before the pattern is treated as a projection: the estimate stays, and Finnhub's analyst forecast is kept. The morning or evening session always comes from the company's own filing history. The API key goes in a request header, so it never appears in a URL or log.
 
-### A whole-market screen in about 132 requests
+### A whole-market screen in about 146 requests
 
-The SEC's "frames" endpoint returns one figure, such as revenue for calendar 2025, for every filer at once. About 132 of those calls (each metric's alternative tags, for four years and two balance-sheet dates) give the screen about 4,400 companies in roughly 15 seconds, within the SEC's limit of 10 a second, and the server keeps the result for 12 hours. The browser does the filtering, so changing a filter is instant. There's no free bulk price feed, so prices are fetched only for the 50 rows on screen.
+The SEC's "frames" endpoint returns one figure, such as revenue for calendar 2025, for every filer at once. About 146 of those calls (each metric's alternative tags, for four years and two balance-sheet dates) give the screen about 4,600 companies in roughly 15 seconds, within the SEC's limit of 10 a second, and the server keeps the result for 12 hours. The browser does the filtering, so changing a filter is instant. There's no free bulk price feed, so prices are fetched only for the 50 rows on screen.
 
 ### Checking the numbers against each other
 
-The screener and the Analysis page get the same figures by different routes, so comparing them finds mistakes that neither shows alone. A check of 60 companies, mostly the largest, found 23 disagreements. A wider one covered the 360 largest by revenue. Looking into them turned up real errors:
+The screener and the Analysis page get the same figures by different routes, so comparing them finds mistakes that neither shows alone. A check of 60 companies, mostly the largest, found 23 disagreements. A wider one covered the 360 largest by revenue, plus 180 spread across the rest. Looking into them turned up real errors:
 
 - The screener gave AT&T $11 billion of net cash. It has about $160 billion of net debt, filed under a tag the screener didn't read.
 - Cardinal Health's P/E used 2016 earnings, and Johnson & Johnson's operating margin used 2015 profit, because each company had stopped using a tag and the app took the newest figure it could find.
 - Chevron, Procter & Gamble and Target showed $0 of cash.
-- About 270 companies, among them Valero, TJX and Duke Energy, were missing from the screener because they report revenue under a tag it didn't read.
+- About 500 companies, among them Valero, TJX and Truist, were missing from the screener because they report revenue under tags it didn't read. Many smaller banks tag no total at all, only the fees that count as contract revenue, so theirs is now net interest plus fees.
 - FedEx's profit showed as zero in the screener, and The RealReal's as $42 billion instead of a $42 million loss. SEC's bulk data gives the latest filing's figure, which for net income is often the proxy statement's, and many of those have the wrong units or sign. The screener now takes profit from the annual report.
-- Booking's P/E came out at 0.9, because a 25-for-1 split left its trailing year mixing old and new earnings per share. Filings restate only the periods they compare with, so the app now finds splits from those restatements and applies them to every earlier figure.
+- Booking's P/E came out at 0.9, because a 25-for-1 split left its trailing year mixing old and new earnings per share. Filings restate only the periods they compare with, so the app now takes each company's splits from Yahoo and applies them to every figure filed earlier. That also covers a split since the last filing, such as SanDisk's.
 - The screener counted missing capital spending as zero, so all of ConocoPhillips's operating cash flow looked free. That affected about 700 companies.
 
 Now one rule works out cash and debt for every page. Ratios only combine figures for the same twelve months. A figure that can't be found is left blank: if a company pays enough interest to imply real borrowing but the data has no debt total, as with Oracle and Ford, its debt is unknown, not zero. Five disagreements remain, such as a small company whose filing overstates its revenue a thousandfold.
@@ -157,8 +157,12 @@ Watchlists live in `watchlists.json` beside the app, not in the browser. They su
 - Companies with several share classes give their cover-page share count per class, which SEC's bulk data leaves out. The screener then uses the latest quarter's average diluted share count, as the Analysis page does. That covers Alphabet and Meta, but not companies that report no undivided count at all, such as Berkshire Hathaway. The screener's free cash flow means little for banks and insurers.
 - Visa reports shares only per class, and its classes convert to Class A at different rates, so no count can be added up from SEC data. Its Analysis page shows everything except market value and the ratios built on it. On the DCF page, enter a share count yourself.
 - Banks, card companies that take deposits, and insurers get no net cash figure or valuation, because their cash and bonds are matched by what they owe customers. A company whose total debt isn't in SEC's data, such as Ford, gets no valuation either.
+- A few companies are missing from the screener because their revenue isn't under any total, such as APA and American Homes 4 Rent.
 - Free cash flow is blank where SEC's data has no capital spending figure, as for ConocoPhillips and Cigna.
 - The valuation assumes past growth goes on, wherever it came from. Diamondback Energy grew by buying companies, so its estimate comes out at several times its price.
+- When a company has spun off a business since its latest filing, as Corteva has, its figures still include that business and its price doesn't. The Analysis page says so, and there's no valuation until the next filing.
+- Williams's revenue is too high (about $15 billion for 2025, not $12 billion), because it includes gas it resells at cost.
+- SEC's data for several utilities, such as Duke Energy and NextEra, stops at March 2026. Their pages say so.
 - ExxonMobil's new holding company hasn't filed an annual report yet, so its trailing figures are blank until it does.
 - Upcoming earnings dates are estimates unless Finnhub has what looks like an announced date. The page marks which is which.
 - Prices come from an unofficial Yahoo Finance endpoint, which can change without notice.

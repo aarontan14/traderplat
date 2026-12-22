@@ -15,10 +15,9 @@ import anthropic
 import requests
 from google.genai import errors as gemini_errors
 
-from edgar import fetch_facts
-from price import fetch_daily, fetch_price, fetch_weekly_closes
+from price import fetch_daily, fetch_price, fetch_quote, fetch_weekly_closes
 from filing import ask, brief, brief_version, find_10k, latest_10k
-from main import analyse, market_inputs, market_wide
+from main import analyse, fetch_company, market_inputs, market_wide
 from earnings import fetch_calendar, from_calendar, next_report, report_dates, with_results
 from edgar import fetch_submissions
 from stock import analyse_stock, series
@@ -37,6 +36,7 @@ _calendar: list = []  # [fetched at, {symbol: entry}, note]: one Finnhub pass fo
 _calendar_lock = threading.Lock()  # the page loads companies in parallel; only one request may fetch the calendar
 _submissions: dict[str, tuple[float, tuple]] = {}  # ticker -> (fetched at, filings); an hour, to catch new releases
 _quotes: dict[str, tuple[float, float, str]] = {}  # ticker -> (fetched at, price, as-of); slider moves reuse it
+_screen_quotes: dict[str, tuple[float, float, str, list]] = {}  # the same with the past year's splits, for the screener
 _candles: dict[str, tuple[float, list]] = {}  # ticker -> (fetched at, daily candles); 15 minutes
 _screen: list = []  # [fetched at, result]: the whole-market screen, rebuilt every 12 hours
 _screen_lock = threading.Lock()
@@ -82,7 +82,7 @@ def _market(ticker: str) -> dict | None:
     return data
 
 
-def handle_query(query: str, fetch=fetch_facts, quote=fetch_price) -> tuple[int, dict]:
+def handle_query(query: str, fetch=fetch_company, quote=fetch_price) -> tuple[int, dict]:
     """Price is optional: without one, the latest market price is fetched."""
     q = {k: v[0] for k, v in parse_qs(query).items() if v[0].strip()}
     if "ticker" not in q:
@@ -187,7 +187,7 @@ def handle_brief(query: str, fetch=latest_10k, write=brief, subs=fetch_submissio
     return status, body
 
 
-def handle_stock(query: str, fetch=fetch_facts, quote=fetch_price, closes=fetch_weekly_closes) -> tuple[int, dict]:
+def handle_stock(query: str, fetch=fetch_company, quote=fetch_price, closes=fetch_weekly_closes) -> tuple[int, dict]:
     """Stock analysis page: ratios, quarterly/TTM/annual series and two years of weekly prices."""
     ticker = _ticker(query)
     if not ticker:
@@ -231,7 +231,7 @@ def _recent_filings(ticker: str, subs) -> tuple[str, int, dict]:
     return _submissions[ticker][1]
 
 
-def handle_earnings(query: str, subs=fetch_submissions, fetch=fetch_facts, calendar=upcoming) -> tuple[int, dict]:
+def handle_earnings(query: str, subs=fetch_submissions, fetch=fetch_company, calendar=upcoming) -> tuple[int, dict]:
     """Earnings page: past results releases with what was reported, and the expected next one."""
     ticker = _ticker(query)
     if not ticker:
@@ -265,7 +265,7 @@ def handle_insiders(query: str, subs=fetch_submissions) -> tuple[int, dict]:
 
 
 def handle_screen(fetch=fetch_screen) -> tuple[int, dict]:
-    with _screen_lock:  # ~132 SEC requests; one build at a time
+    with _screen_lock:  # ~146 SEC requests; one build at a time
         if not _screen or time.monotonic() - _screen[0] > 12 * 3600:
             try:
                 _screen[:] = [time.monotonic(), fetch()]
@@ -274,19 +274,20 @@ def handle_screen(fetch=fetch_screen) -> tuple[int, dict]:
     return 200, _screen[1]
 
 
-def handle_prices(query: str, quote=fetch_price) -> tuple[int, dict]:
-    """Prices for the screen's top results. Capped at 50: Yahoo is unofficial, so the app asks for little."""
+def handle_prices(query: str, quote=fetch_quote) -> tuple[int, dict]:
+    """Prices for the screen's top results, and any split since each share count. Capped at 50: Yahoo is unofficial, so the app asks for little."""
     tickers = [t.strip().upper().replace(".", "-") for t in parse_qs(query).get("tickers", [""])[0].split(",") if t.strip()]
     if len(tickers) > 50:
         return 400, {"error": "At most 50 tickers."}
 
     def one(t):
-        if time.monotonic() - _quotes.get(t, (-1e9,))[0] > 900:
+        if time.monotonic() - _screen_quotes.get(t, (-1e9,))[0] > 900:
             try:
-                _quotes[t] = (time.monotonic(), *quote(t))
+                _screen_quotes[t] = (time.monotonic(), *quote(t))
             except (SystemExit, requests.RequestException, KeyError, TypeError, ValueError):
                 return None
-        return _quotes[t][1]
+        _, price, _, splits = _screen_quotes[t]
+        return {"price": price, "splits": splits}
     with ThreadPoolExecutor(8) as pool:
         return 200, dict(zip(tickers, pool.map(one, tickers)))
 

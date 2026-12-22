@@ -2,6 +2,7 @@
 import csv
 import io
 from datetime import datetime, timezone
+from fractions import Fraction
 
 import requests
 
@@ -14,6 +15,37 @@ def fetch_price(ticker: str) -> tuple[float, str]:
     """(price, 'as of' time in UTC). Yahoo writes share classes with a dash: BRK.B -> BRK-B."""
     r = requests.get(URL.format(ticker.upper().replace(".", "-")), headers={"User-Agent": "Mozilla/5.0"}, timeout=10)
     return parse_quote(r.json())
+
+
+def fetch_quote(ticker: str) -> tuple[float, str, list[tuple[str, float]]]:
+    """fetch_price, with the past year's splits from the same request."""
+    url = URL.replace("range=1d&interval=1d", "range=1y&interval=1mo&events=split").format(ticker.upper().replace(".", "-"))
+    body = requests.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=10).json()
+    return *parse_quote(body), parse_splits(body)[0]
+
+
+def fetch_splits(ticker: str) -> tuple[list[tuple[str, float]], list[str]]:
+    """Every stock split, and the dates of spin-offs, oldest first."""
+    url = URL.replace("range=1d&interval=1d", "range=max&interval=3mo&events=split").format(ticker.upper().replace(".", "-"))
+    return parse_splits(requests.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=10).json())
+
+
+def parse_splits(body: dict) -> tuple[list[tuple[str, float]], list[str]]:
+    """([(date, new shares per old one)], [spin-off dates]). Yahoo lists both together. A spin-off has an odd ratio (1281
+    for 1000, when GE spun off its health business): it changes the price, but not the number of shares."""
+    result = (body.get("chart") or {}).get("result")
+    events = (result[0].get("events") or {}).get("splits", {}).values() if result else []
+    splits, spin_offs = [], []
+    for e in sorted(events, key=lambda e: e["date"]):
+        if not (e["numerator"] and e["denominator"]):
+            continue
+        ratio = Fraction(e["numerator"]).limit_denominator(1000) / Fraction(e["denominator"]).limit_denominator(1000)
+        day = datetime.fromtimestamp(e["date"], timezone.utc).strftime("%Y-%m-%d")
+        if min(ratio.numerator, ratio.denominator) <= 4:
+            splits.append((day, float(ratio)))
+        else:
+            spin_offs.append(day)
+    return splits, spin_offs
 
 
 def parse_quote(body: dict) -> tuple[float, str]:

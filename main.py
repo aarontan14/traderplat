@@ -1,10 +1,12 @@
 """Scenario DCF for a US-listed stock.  Usage: python main.py AAPL [--price 250]"""
 import argparse
 
+import requests
+
 from dcf import (DISCOUNT_STEPS, TERMINAL_STEPS, Scenario, implied_growth, present_values, sensitivity,
                  value_per_share)
-from edgar import annual_revenue, extract_inputs, fetch_facts
-from price import fetch_price, fetch_risk_free, fetch_weekly_closes
+from edgar import annual_revenue, extract_inputs, fetch_facts, split_adjusted
+from price import fetch_price, fetch_risk_free, fetch_splits, fetch_weekly_closes
 from wacc import beta, wacc
 
 
@@ -32,6 +34,17 @@ def historical_growth(history: dict[str, float]) -> tuple[float, str]:
     return clipped, note
 
 
+def fetch_company(ticker: str) -> tuple[str, dict]:
+    """A company's name and SEC facts, restated for stock splits, with the dates of any spin-offs. If the splits can't be had, neither usually can a
+    price, so the facts are still returned."""
+    name, facts = fetch_facts(ticker)
+    try:
+        splits, spin_offs = fetch_splits(ticker)
+        return name, {**split_adjusted(facts, splits), "spin_offs": spin_offs}
+    except (requests.RequestException, KeyError, TypeError, ValueError):
+        return name, facts
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("ticker")
@@ -45,7 +58,7 @@ def main():
     if a.price is None:
         a.price, when = fetch_price(a.ticker)
         print(f"Live price ${a.price:,.2f} as of {when}")
-    name, facts = fetch_facts(a.ticker)
+    name, facts = fetch_company(a.ticker)
     market = market_inputs(a.ticker) if a.discount is None else None
     r = analyse(name, facts, a.price, a.growth, a.discount, a.terminal, a.shares, market)
     a.discount = r["scenarios"][1]["discount"]

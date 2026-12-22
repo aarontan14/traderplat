@@ -1,12 +1,13 @@
 """Stock analysis page data: quarterly, trailing-twelve-month and annual series from SEC filings, plus key ratios."""
 from datetime import date, timedelta
+from functools import reduce
 
-from edgar import (ANNUAL_FORMS, CAPEX_TAGS, _at, _latest, _on, balance_at, capex_tags, files_20f, holds_customers_money,
-                   split_adjusted)
+from edgar import (ANNUAL_FORMS, BANK_REVENUE, CAPEX_TAGS, REVENUE_FALLBACK, REVENUE_TAGS, _at, _latest, _on, balance_at, capex_tags, files_20f, holds_customers_money, main_figure,
+                   by_largest, by_main_figure, spun_off_since)
 
 # metric: (US-GAAP tags, later ones win where they overlap; unit; is it an average rather than a total?)
 METRICS = {
-    "revenue": (("SalesRevenueNet", "RevenueFromContractWithCustomerIncludingAssessedTax", "RevenueFromContractWithCustomerExcludingAssessedTax", "RevenuesNetOfInterestExpense", "Revenues"), "USD", False),
+    "revenue": ((REVENUE_FALLBACK, *REVENUE_TAGS), "USD", False),
     "operating_income": (("OperatingIncomeLoss",), "USD", False),
     "net_income": (("ProfitLoss", "NetIncomeLossAvailableToCommonStockholdersBasic", "NetIncomeLoss"), "USD", False),
     "ocf": (("NetCashProvidedByUsedInOperatingActivitiesContinuingOperations",
@@ -23,6 +24,7 @@ METRICS = {
     "interest": (("InterestAndDebtExpense", "InterestExpenseDebt", "InterestExpenseNonoperating", "InterestExpense"), "USD", False),
     "shares": (("WeightedAverageNumberOfDilutedSharesOutstanding",), "shares", True),
 }
+OUTFLOWS = {"capex", "dividends_paid", "buybacks"}  # tagged as amounts paid, so a minus sign is a slip (Sonic Automotive)
 KEEP = {"quarterly": 20, "ttm": 20, "annual": 10}  # how many periods each chart shows
 QUARTER = range(80, 121)  # days; 120 not 100 because 52/53-week years (Costco, PepsiCo) have a 16- or 17-week quarter
 
@@ -41,7 +43,8 @@ def periods(facts: list[dict], average: bool = False) -> dict[str, dict[str, flo
     for f in facts:  # filing order, so restated figures overwrite earlier ones
         if f.get("start") and f["form"].startswith((*ANNUAL_FORMS, "10-Q")):
             n = _days(f["start"], f["end"])
-            to_date.setdefault(f["start"], {})[f["end"]] = f["val"]
+            if n < 350 or f["form"].startswith(ANNUAL_FORMS):  # Pilgrim's Pride's 10-Q gave a quarter the whole year's dates
+                to_date.setdefault(f["start"], {})[f["end"]] = f["val"]
             if n in QUARTER:
                 quarters[f["end"]] = f["val"]
             elif 350 <= n <= 380 and f["form"].startswith(ANNUAL_FORMS):  # Amazon's 10-Qs give trailing years too
@@ -100,13 +103,21 @@ def series(facts: dict) -> dict[str, dict[str, dict[str, float]]]:
     gaap = facts.get("us-gaap")
     if not gaap:
         raise SystemExit("No US-GAAP financials in EDGAR; foreign companies usually file under IFRS.")
-    gaap = split_adjusted(facts)["us-gaap"]
     out = {}
     for name, (tags, unit, average) in METRICS.items():
         merged = {"quarterly": {}, "ttm": {}, "annual": {}}
         filed = [gaap.get(tag, {}).get("units", {}).get(unit, []) for tag in (capex_tags(gaap) if name == "capex" else tags)]
-        for facts_ in (agreeing(filed), *filed):  # each tag's own figures win; the combination fills gaps
-            for kind, vals in periods(facts_, average).items():
+        if name in OUTFLOWS:
+            filed = [[{**f, "val": abs(f["val"])} for f in fs] for fs in filed]
+        own = [periods(f, average) for f in filed]
+        if name == "revenue":  # the usual tags count as one, whose figure is chosen by edgar.main_figure
+            own = [own[0], {k: reduce(by_main_figure, (p[k] for p in own[1:])) for k in merged}]
+            interest, fees = (periods(gaap.get(t, {}).get("units", {}).get("USD", [])) for t in BANK_REVENUE)
+            own.append({k: {e: main_figure(v + fees[k][e], own[1][k].get(e, 0)) for e, v in interest[k].items() if e in fees[k]} for k in merged})
+        if name == "capex":
+            own = [{k: reduce(by_largest, (p[k] for p in own)) for k in merged}]
+        for found in (periods(agreeing(filed), average), *own):  # each tag's own figures win; the combination fills gaps
+            for kind, vals in found.items():
                 merged[kind] |= vals
         out[name] = {k: dict(sorted(v.items())) for k, v in merged.items()}
 
@@ -179,14 +190,13 @@ def summary(price: float, shares: float | None, ttm: dict, cash: float | None, d
 def analyse_stock(name: str, facts: dict, price: float, closes: dict[str, float], preferred: bool = False) -> dict:
     """Everything the stock page shows. `preferred`: the price is for a preferred share, not the company's own stock."""
     s = series(facts)
-    facts = split_adjusted(facts)
     gaap = facts["us-gaap"]
     # Every figure must be for the same twelve months. Companies drop tags: Cardinal Health's P/E once used 2016
     # earnings, the last under a tag it had stopped using.
     asof = max((max(s[m]["ttm"]) for m in ("revenue", "net_income") if s[m]["ttm"]), default=None)
     current = lambda ends: bool(ends) and asof is not None and abs(_days(max(ends), asof)) <= 20
     latest_ttm = {m: v["ttm"][max(v["ttm"])] for m, v in s.items() if current(v["ttm"])}
-    on = max([*s["cash"]["quarterly"], *s["debt"]["quarterly"]], default=None)
+    on = max((e for m in ("cash", "debt") for k in ("quarterly", "annual") for e in s[m][k]), default=None)
     cash, debt = balance_at(gaap, on) if on else (None, None)
     equity = (_at(gaap, "StockholdersEquity", on) or  # some file only the total with other owners' share (AT&T)
               _at(gaap, "StockholdersEquityIncludingPortionAttributableToNoncontrollingInterest", on)
@@ -195,11 +205,12 @@ def analyse_stock(name: str, facts: dict, price: float, closes: dict[str, float]
     ref = on or max((e for v in s.values() for e in v["annual"]), default=None)
     since = (date.fromisoformat(ref) - timedelta(days=400)).isoformat() if ref else ""
     cover = _latest(facts.get("dei", {}), "EntityCommonStockSharesOutstanding", "shares", since=since)
-    annual_shares = s["shares"]["annual"]
+    annual_shares, quarterly = s["shares"]["annual"], s["shares"]["quarterly"]
+    recent_shares = quarterly[max(quarterly)] if current(quarterly) else None  # Carvana's chain of quarters has a gap
     foreign = files_20f(gaap)
     if foreign or preferred:  # per-share figures are for ordinary shares, and the price isn't
         latest_ttm.pop("eps", None), latest_ttm.pop("dps", None)
-    shares = None if foreign or preferred else cover[1] if cover and cover[1] else latest_ttm.get("shares") or (annual_shares[max(annual_shares)] if annual_shares else None)
+    shares = None if foreign or preferred else cover[1] if cover and cover[1] else (latest_ttm.get("shares") or recent_shares) or (annual_shares[max(annual_shares)] if annual_shares else None)
     # Visa reports shares only per class, and its classes convert to Class A at different rates, so no count can
     # be summed from them. The page still shows everything that doesn't need one.
     note = None if shares else ("This is a preferred share, so its price says nothing about the company's market value; that "
@@ -209,6 +220,8 @@ def analyse_stock(name: str, facts: dict, price: float, closes: dict[str, float]
     newest = max((max(s[m]["quarterly"]) for m in ("revenue", "net_income") if s[m]["quarterly"]), default=None)
     if newest and _days(newest, date.today().isoformat()) > 200:
         note = f"{note + ' ' if note else ''}SEC data has nothing newer than {newest}, so these figures are old."
+    if on and (day := spun_off_since(facts, on)):
+        note = f"{note + ' ' if note else ''}It spun off a business on {day}, after these figures, which still include it; the price doesn't."
     growth = {m: _yoy(s[m]["quarterly"]) if s[m]["quarterly"] and _days(max(s[m]["quarterly"]), newest) <= 20 else None for m in ("revenue", "net_income")}
     ratios = summary(price, shares, latest_ttm, cash, debt, equity, growth)
     if on and holds_customers_money(_on(gaap, on)):

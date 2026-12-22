@@ -1,4 +1,5 @@
 """Fetch a company's reported financials from SEC EDGAR and turn them into DCF inputs."""
+import math
 import os
 from datetime import date, timedelta
 
@@ -48,7 +49,7 @@ def _annual(gaap: dict, tag: str, unit: str = "USD") -> dict[str, float]:
 
 ANNUAL_FORMS = ("10-K", "20-F", "40-F")  # US companies, then foreign ones: Magna files a 40-F, in US-GAAP
 CAPEX_TAGS = ("PaymentsToAcquireOtherPropertyPlantAndEquipment",  # Eli Lilly's main capex line
-              "PaymentsToAcquireProductiveAssets", "PaymentsToAcquirePropertyPlantAndEquipment")  # later ones win
+              "PaymentsToAcquireProductiveAssets", "PaymentsToAcquirePropertyPlantAndEquipment")  # the largest wins
 CAPEX_FALLBACKS = ("PaymentsToAcquireOtherProductiveAssets",  # Verizon; first one found wins
                    "PaymentsForConstructionInProcess", "PaymentsForCapitalImprovements", "PaymentsToAcquireMachineryAndEquipment",
                    "PaymentsToAcquireOilAndGasPropertyAndEquipment", "PaymentsToExploreAndDevelopOilAndGasProperties",
@@ -56,7 +57,7 @@ CAPEX_FALLBACKS = ("PaymentsToAcquireOtherProductiveAssets",  # Verizon; first o
 
 
 def capex_tags(gaap: dict) -> tuple[str, ...]:
-    """The tags holding a company's capital spending, later ones winning. A fallback counts only if none of the usual
+    """The tags holding a company's capital spending, the largest winning. A fallback counts only if none of the usual
     tags is still in use: for a company that files both, the fallback is a small part of the total."""
     ocf = {**_annual(gaap, "NetCashProvidedByUsedInOperatingActivitiesContinuingOperations"),
            **_annual(gaap, "NetCashProvidedByUsedInOperatingActivities")}
@@ -65,46 +66,28 @@ def capex_tags(gaap: dict) -> tuple[str, ...]:
     return (*(t for t in CAPEX_FALLBACKS if max(ocf) in _annual(gaap, t)), "")[:1] + CAPEX_TAGS
 
 
-def split_adjusted(facts: dict) -> dict:
-    """The facts with share counts and per-share figures restated for later stock splits. Filings restate only the
-    periods they compare with, so after Booking's 25-for-1 split a trailing year mixed old and new earnings per share."""
-    filed = {}
-    for f in facts["us-gaap"].get("WeightedAverageNumberOfDilutedSharesOutstanding", {}).get("units", {}).get("shares", []):
-        if f.get("start") and f.get("filed") and f["val"] > 0:
-            filed.setdefault((f["start"], f["end"]), []).append((f["filed"], f["val"]))
-    seen = []  # (date first restated, factor), one for each restated period
-    for history in filed.values():
-        history.sort()
-        for (_, old), (when, new) in zip(history, history[1:]):
-            ratio = max(new / old, old / new)
-            nice = 1.5 if abs(ratio - 1.5) < 0.01 else round(ratio)
-            if 1.5 <= nice <= 100 and abs(ratio / nice - 1) < 0.01:
-                seen.append((when, nice if new > old else 1 / nice))
-    splits = []
-    for when, factor in sorted(seen):
-        if not any(factor == g and _apart(d, when) < 400 for d, g in splits):  # each split is restated for a year or so
-            if sum(factor == g and 0 <= _apart(when, d) < 400 for d, g in seen) >= 2:  # one period alone is a correction
-                splits.append((when, factor))
-    if not splits:
-        return facts
-
+def split_adjusted(facts: dict, splits: list[tuple[str, float]]) -> dict:
+    """The facts with share counts and per-share figures restated for `splits`, [(date, new shares per old one)].
+    Filings restate only the periods they compare with, so after Booking's 25-for-1 split a trailing year mixed old and
+    new earnings per share, and after SanDisk's the share count was too low until its next filing."""
     def adjust(unit, fs):
         if unit not in ("shares", "USD/shares"):
             return fs
         out = []
         for f in fs:
-            k = 1
-            for when, factor in splits:
-                if f.get("filed", "9999") < when:
-                    k *= factor
+            k = math.prod(factor for when, factor in splits if f.get("filed", "9999") < when)
             out.append({**f, "val": f["val"] * k if unit == "shares" else f["val"] / k} if k != 1 else f)
         return out
+    if not splits:
+        return facts
     return {**facts, **{part: {tag: {**x, "units": {u: adjust(u, fs) for u, fs in x["units"].items()}}
                                for tag, x in facts[part].items()} for part in ("us-gaap", "dei") if part in facts}}
 
 
-def _apart(start: str, end: str) -> int:
-    return (date.fromisoformat(end) - date.fromisoformat(start)).days
+def spun_off_since(facts: dict, on: str) -> str | None:
+    """The date of a spin-off after `on`, the latest balance sheet's date, or None. The price then no longer includes a
+    business that the figures still do (Corteva's seeds)."""
+    return next((day for day in facts.get("spin_offs", ()) if day > on), None)
 
 
 def files_20f(gaap: dict) -> bool:
@@ -126,13 +109,37 @@ def _latest(gaap: dict, tag: str, unit: str = "USD", since: str = "") -> tuple[s
     return (lambda f: (f["end"], f["val"]))(max(facts, key=lambda f: f["end"])) if facts else None
 
 
+REVENUE_TAGS = ("SalesRevenueNet", "RevenueFromContractWithCustomerExcludingAssessedTax", "RevenuesNetOfInterestExpense",
+                "RegulatedAndUnregulatedOperatingRevenue", "Revenues")  # the fourth is Xcel Energy's
+BANK_REVENUE = ("InterestIncomeExpenseNet", "NoninterestIncome")  # small banks tag no total, only fees as contract revenue
+REVENUE_FALLBACK = "RevenueFromContractWithCustomerIncludingAssessedTax"  # Valero's only one; Constellation's includes beer tax
+
+
+def main_figure(a: float, b: float) -> float:
+    """A company's revenue where two tags give different figures, `b` the preferred one. That one stands unless the other
+    is over 5% larger, when it's only a part: General Mills once put a joint venture's sales under "Revenues", and NetApp
+    one of its segments'. A thousand times apart is a mistake in the filing's units (Tigo's). Checked against profit plus
+    costs for the 12 cases of 2024 and 2025 that could be: wrong only for Williams and BRC, whose contract sales include gas it resells at cost."""
+    if min(a, b) > 0 and abs(max(a, b) / min(a, b) / 1000 - 1) < 0.001:
+        return min(a, b)
+    return a if a > 1.05 * b else b
+
+
+def by_main_figure(a: dict, b: dict) -> dict:
+    return a | {k: main_figure(a[k], v) if k in a else v for k, v in b.items()}
+
+
+def by_largest(a: dict, b: dict) -> dict:
+    """Capital spending: SkyWest gives aircraft under one tag and everything else, 5% of the total, under another."""
+    return a | {k: max(a.get(k, v), v) for k, v in b.items()}
+
+
 def annual_revenue(facts: dict) -> dict[str, float]:
-    """Full-year revenue by period end. Companies switch tags over the years; later tags win on overlap."""
-    gaap = facts["us-gaap"]
-    return _annual(gaap, "SalesRevenueNet") | \
-        _annual(gaap, "RevenueFromContractWithCustomerIncludingAssessedTax") | \
-        _annual(gaap, "RevenueFromContractWithCustomerExcludingAssessedTax") | \
-        _annual(gaap, "RevenuesNetOfInterestExpense") | _annual(gaap, "Revenues")  # contract revenue leaves out interest (Amex)
+    """Full-year revenue by period end."""
+    out = {}
+    for tag in REVENUE_TAGS:
+        out = by_main_figure(out, _annual(facts["us-gaap"], tag))
+    return _annual(facts["us-gaap"], REVENUE_FALLBACK) | out
 
 
 TAX_RATE = 0.21  # shortcut: US federal rate for the interest add-back; use each company's effective rate if it matters.
@@ -146,13 +153,11 @@ def extract_inputs(facts: dict, shares: float | None = None) -> tuple[Inputs, di
     gaap = facts.get("us-gaap")
     if not gaap:
         raise SystemExit("No US-GAAP financials in EDGAR; foreign companies usually file under IFRS.")
-    facts = split_adjusted(facts)
-    gaap = facts["us-gaap"]
     ocf = _annual(gaap, "NetCashProvidedByUsedInOperatingActivitiesContinuingOperations") | \
         _annual(gaap, "NetCashProvidedByUsedInOperatingActivities")
     capex = {}
     for tag in capex_tags(gaap):
-        capex |= _annual(gaap, tag)
+        capex = by_largest(capex, {end: abs(v) for end, v in _annual(gaap, tag).items()})  # Sonic Automotive's are negative
     sbc = _annual(gaap, "ShareBasedCompensation")
     interest = _annual(gaap, "InterestPaid") | _annual(gaap, "InterestPaidNet")
 
@@ -179,6 +184,9 @@ def extract_inputs(facts: dict, shares: float | None = None) -> tuple[Inputs, di
 
     # Read the whole balance sheet at one date: the latest cash figure on or after the fiscal year end.
     on = max((found[0] for t in CASH_TAGS if (found := _latest(gaap, t, since=fy))), default=fy)
+    if day := spun_off_since(facts, on):
+        raise SystemExit(f"This company spun off a business on {day}, after its latest figures, so a DCF on them can't be "
+                         "set against today's price.")
     if holds_customers_money(_on(gaap, on)):
         raise SystemExit("This company holds customers' money (deposits or insurance claims), so its cash isn't its own to value; "
                          "a DCF on it isn't meaningful.")
@@ -227,7 +235,7 @@ SHORT_TERM_TAGS = ("MarketableSecuritiesCurrent", "ShortTermInvestments", "Avail
                    "AvailableForSaleSecuritiesDebtSecurities")
 CLAIM_TAGS = ("LiabilityForClaimsAndClaimsAdjustmentExpense", "LiabilityForFuturePolicyBenefits", "PolicyholderContractDeposits")
 OTHER_BALANCE_TAGS = ("MarketableSecuritiesNoncurrent", "EquityMethodInvestments", "MinorityInterest",
-                      "FinanceLeaseLiabilityNoncurrent", "FinanceLeaseLiabilityCurrent")
+                      "FinanceLeaseLiabilityNoncurrent", "FinanceLeaseLiabilityCurrent", "NotesPayable")
 
 
 def cash_and_debt(at, interest: float) -> tuple[float | None, float | None]:
@@ -246,6 +254,10 @@ def cash_and_debt(at, interest: float) -> tuple[float | None, float | None]:
         if cash_tag != "CashCashEquivalentsAndShortTermInvestments":  # that one includes them (Target)
             cash += first(SHORT_TERM_TAGS)
 
+    if all(at(t) is None for t in LONG_DEBT_TAGS):
+        notes = val("NotesPayable")  # PulteGroup's whole debt, but others' may be a small loan: is it enough for the interest?
+        if notes and notes >= interest / 0.12:
+            return cash, notes + val("MinorityInterest")
     if all(at(t) is None for t in LONG_DEBT_TAGS) and interest / 0.05 > 0.1 * (cash or 0):
         return cash, None
     total, noncurrent = val("LongTermDebt"), first(DEBT_TAGS[1:3])
@@ -274,7 +286,11 @@ def balance_at(gaap: dict, on: str) -> tuple[float | None, float | None]:
     past_year = lambda tags: [f["val"] for t in tags for f in gaap.get(t, {}).get("units", {}).get("USD", [])
                               if since <= f["end"] <= on and f["val"] > 0]
     # Long-term debt in the past year, but none on this date: also unknown. Chevron gives it only once a year.
-    interest = float("inf") if past_year(LONG_DEBT_TAGS) else max(past_year(INTEREST_TAGS), default=0)
+    filed = [(f["end"], f["val"]) for t in LONG_DEBT_TAGS for f in gaap.get(t, {}).get("units", {}).get("USD", []) if since <= f["end"] <= on]
+    if filed and not any(v for end, v in filed if end == max(filed)[0]):
+        interest = 0  # its latest figure is zero: paid off (SanDisk)
+    else:
+        interest = float("inf") if past_year(LONG_DEBT_TAGS) else max(past_year(INTEREST_TAGS), default=0)
     return cash_and_debt(_on(gaap, on), interest)
 
 
