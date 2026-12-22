@@ -2,7 +2,8 @@
 
 Each round, a model reads the current best prompt and the questions it got wrong, and writes a new prompt. The
 hard eval scores it on the training companies. It's kept only if it gets at least MIN_GAIN more answers right
-and declines no fewer trap questions. At the end, the winner and the starting prompt are both scored once on
+and declines no fewer trap questions, twice: the same prompt has scored 24 and 26 of 30 on different runs, so one
+good run proves little. For the same reason the starting prompt is scored twice and its better run is the one to beat. At the end, the winner and the starting prompt are both scored once on
 companies the loop never saw; prompts/filing_system.txt is rewritten only if the winner is no worse there.
 
 Guardrails, so it can run unattended: it changes nothing but that one text file, never commits, refuses paid
@@ -19,6 +20,7 @@ from pathlib import Path
 
 import eval_hard
 import filing
+from eval_quotes import with_retry
 
 TRAIN = ["AAPL", "KO", "NVDA"]
 TEST = ["COST", "MSFT"]  # held out: never scored during the search
@@ -51,29 +53,42 @@ def leaks(prompt: str, forbidden: list[str]) -> bool:
 def improve(baseline: str, score, propose, iterations: int, write, log, forbidden: list[str],
             min_gain: int = MIN_GAIN) -> dict:
     """score(prompt, "train" or "test") -> {"correct", "traps", "failures"}; propose(prompt, failures) -> prompt."""
-    best, best_score = baseline, score(baseline, "train")
-    log({"round": 0, "decision": "baseline", "correct": best_score["correct"], "traps": best_score["traps"],
+    runs = [score(baseline, "train") for _ in range(2)]
+    if any(r.get("errors") for r in runs):
+        raise SystemExit("Some questions to the starting prompt went unanswered, so there's no fair score to beat. Try later.")
+    best, best_score = baseline, max(runs, key=lambda r: r["correct"])
+    log({"round": 0, "decision": "baseline", "correct": [r["correct"] for r in runs], "traps": [r["traps"] for r in runs],
          "prompt": baseline})
     history = []
     for i in range(1, iterations + 1):
-        candidate = propose(best, best_score["failures"]).strip()
-        entry = {"round": i, "prompt": candidate}
-        if leaks(candidate, forbidden):
-            entry["decision"] = "leak"
+        entry = {"round": i}
+        beats = lambda s: s["correct"] >= best_score["correct"] + min_gain and s["traps"] >= best_score["traps"]
+        try:
+            candidate = entry["prompt"] = propose(best, best_score["failures"]).strip()
+        except Exception as e:  # one failed request shouldn't end a run of hours
+            entry |= {"decision": "no rewrite", "error": str(e)[:300]}
         else:
-            s = score(candidate, "train")
-            entry |= {"correct": s["correct"], "traps": s["traps"]}
-            better = s["correct"] >= best_score["correct"] + min_gain and s["traps"] >= best_score["traps"]
-            entry["decision"] = "kept" if better else "rejected"
-            if better:
-                best, best_score = candidate, s
+            if leaks(candidate, forbidden):
+                entry["decision"] = "leak"
+            else:
+                s = score(candidate, "train")
+                entry |= {"correct": s["correct"], "traps": s["traps"], "decision": "rejected"}
+                if s.get("errors"):
+                    entry["decision"] = "incomplete"
+                elif beats(s):  # a gain has to show up twice
+                    again = score(candidate, "train")
+                    entry |= {"correct_again": again["correct"], "traps_again": again["traps"], "decision": "not repeated"}
+                    if beats(again) and not again.get("errors"):
+                        entry["decision"] = "kept"
+                        best, best_score = candidate, max(s, again, key=lambda r: r["correct"])
         history.append(entry)
         log(entry)
     result = {"baseline": baseline, "best": best, "train": best_score, "history": history, "adopted": False}
     if best != baseline:
         base_test, best_test = score(baseline, "test"), score(best, "test")
         result |= {"test_baseline": base_test, "test_best": best_test}
-        if best_test["correct"] >= base_test["correct"] and best_test["traps"] >= base_test["traps"]:
+        complete = not (base_test.get("errors") or best_test.get("errors"))
+        if complete and best_test["correct"] >= base_test["correct"] and best_test["traps"] >= base_test["traps"]:
             write(best)
             result["adopted"] = True
         log({"round": "held-out", "baseline": base_test["correct"], "best": best_test["correct"],
@@ -115,20 +130,20 @@ def score(prompt: str, split: str) -> dict:
 def propose(prompt: str, failures: list[dict]) -> str:
     from google import genai
     client = genai.Client(http_options={"timeout": 120_000})
-    response = client.models.generate_content(
+    response = with_retry(lambda: client.models.generate_content(
         model=filing.GEMINI_MODEL,
         contents=PROPOSER.format(prompt=prompt, failures=json.dumps(failures, indent=1)),
         config={"response_mime_type": "application/json", "response_json_schema": {
             "type": "object", "required": ["diagnosis", "prompt"],
             "properties": {"diagnosis": {"type": "string"}, "prompt": {"type": "string"}}}},
-    )
+    ))
     out = json.loads(response.text)
     print(f"  proposer: {out['diagnosis'][:300]}", flush=True)
     return out["prompt"]
 
 
 def report(result: dict) -> str:
-    rows = "\n".join(f"| {e['round']} | {e.get('correct', '—')} | {e.get('traps', '—')} | {e['decision']} |"
+    rows = "\n".join(f"| {e['round']} | {e.get('correct', '—')}{', then ' + str(e['correct_again']) if 'correct_again' in e else ''} | {e.get('traps', '—')} | {e['decision']} |"
                      for e in result["history"])
     diff = "\n".join(difflib.unified_diff(result["baseline"].split(". "), result["best"].split(". "),
                                           "starting prompt", "best prompt", lineterm=""))

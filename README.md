@@ -1,16 +1,49 @@
 # Stock research from public filings
 
-A small stock research app that runs on your own machine. It reads US companies' SEC filings and builds five pages from them:
+[![Tests](https://github.com/aarontan14/traderplat/actions/workflows/tests.yml/badge.svg)](https://github.com/aarontan14/traderplat/actions/workflows/tests.yml)
 
-- **Insights** (`/insights`): your own watchlists, then stocks grouped by fixed themes. Each card shows the price, a one-year chart, P/E, free cash flow yield and revenue growth. Watchlists are created, renamed and deleted on the page, and tickers added or removed there. They're kept in `watchlists.json` (not in Git).
-- **Screener** (`/screener`): every US company that files a 10-K, filtered on revenue, growth, margins and net cash. The top 50 results also get market cap, P/E and FCF yield.
-- **Earnings** (`/earnings`): a week-by-week calendar of when companies report, what they reported, and when they report next. It opens on your watchlists, if you have any, or shows the themes.
-- **Analysis** (`/stock`): ratios, a daily candlestick chart with volume and 50- and 200-day averages, 14 charts with quarterly, trailing-twelve-month and annual views, and an AI-written company overview with a bull and bear case. Every claim in the overview links to a quote from the 10-K. Insider trades lists what executives, directors and 10% owners bought and sold in the last 180 days. A watchlist menu beside the company name adds the stock to any of your lists, or to a new one.
-- **Valuation** (`/`): a discounted cash flow model with bear, base and bull scenarios. The discount rate is estimated automatically. You can also ask questions of the latest 10-K and get answers with quotes.
+A stock research app that runs on your own machine and is built on US companies' SEC filings. It covers about 4,600 companies, values them with a cash flow model, and answers questions about their annual reports with quotes you can check. It's Python with no web framework, and pages with no build step.
+
+![Analysis page for Coca-Cola: ratios, a daily price chart with moving averages, and quarterly charts](docs/analysis.png)
+
+## What it does
+
+| | |
+|---|---|
+| ![Insights page showing a watchlist of six stocks](docs/insights.png) | ![Earnings page showing one week of reports](docs/earnings.png) |
+| **Insights** (`/insights`): your watchlists, then stocks grouped by theme. Each card shows the price, a one-year chart, P/E, free cash flow yield and revenue growth. Watchlist cards also show the cash flow model's estimate, from bear to bull. | **Earnings** (`/earnings`): when companies report, what they reported and when they report next. It opens on your watchlists, if you have any. |
+| ![Screener page with filters and a table of companies](docs/screener.png) | ![Valuation page for Coca-Cola with bear, base and bull cases](docs/valuation.png) |
+| **Screener** (`/screener`): companies that file a 10-K, filtered on revenue, growth, margins and net cash. The top 50 results also get market cap, P/E and FCF yield. | **Valuation** (`/`): a discounted cash flow model with bear, base and bull cases and an estimated discount rate. You can also ask questions of the latest 10-K. |
+
+**Compare** (`/compare`): up to four companies side by side, with total return on one chart and a table of ratios and value estimates.
+
+![Compare page showing Coca-Cola, PepsiCo and McDonald's](docs/compare.png)
+
+**Analysis** (`/stock`), at the top of this page, also has 14 charts with quarterly, trailing-twelve-month and annual views, an AI-written overview with a bull and bear case, and insider trades from the last 180 days:
+
+![Insider trades table for Coca-Cola](docs/insiders.png)
 
 Most of the data is free: SEC EDGAR for financials and filings, Yahoo Finance for prices, and the US Treasury for the risk-free rate. API keys are optional. One adds the AI features, another adds analyst forecasts to the earnings calendar.
 
 Not investment advice.
+
+## Can you trust the AI's answers?
+
+Mostly, and the exceptions are the interesting part. Answers are graded automatically against the figures companies file with the SEC as structured data, so nobody has to mark them by hand.
+
+**Every quote is checked.** Claude's citations come from the source document itself. Gemini has no such feature, so it's asked to copy supporting passages word for word, and the code keeps only quotes it can find in the filing, ignoring case, spacing and table separators.
+
+**Easy questions: a perfect score, which says little.** `eval_quotes.py` asks five companies' 10-Ks for revenue, net income and operating cash flow, plus one question no 10-K can answer. Gemini 3.5 Flash-Lite (December 2026) got all 12 figures right, declined all 4 unanswerable questions, and all 14 of its quotes were in the filings. JPMorgan's four questions failed because its 10-K exceeds the free tier's token limit.
+
+**Harder questions: 24 and 26 out of 30.** `eval_hard.py` asks for figures from the notes and a calculation, and sets traps, such as the CEO's pay, which 10-Ks leave to another document. These are two runs of the same prompt on Apple, Coca-Cola and NVIDIA, before the grading fix below. Reading the wrong answers taught more than the score:
+
+- **A real quote can support a wrong answer.** Asked for Apple's 2014 revenue, which its 2026 10-K doesn't contain, the model gave the 2024 figure and quoted the genuine table row. The quote check proves a passage exists, not that it answers the question.
+- **Similar figures get mixed up.** For NVIDIA it gave long-term lease liabilities instead of the total, and share repurchases as described in the text instead of the cash paid.
+- **The grader can be wrong too.** NVIDIA's 10-K says revenue was "Up 65%". The model said so and was marked wrong, because the exact figure is 65.47%. The grader now accepts correct rounding.
+
+**A loop that improves the prompt, and distrusts its own results.** `improve_prompt.py` has the model rewrite its instructions from its mistakes, then scores each rewrite. The two-point spread above is as large as many real gains, so a rewrite must win by two points in two separate runs without falling for more traps. The winner is then tested on Costco and Microsoft, which the loop never trains on, and is dropped if it does worse there. It runs unattended, so it can change only the prompt file, never commits, runs only on Gemini, and rejects any rewrite that names a training company or contains a long number.
+
+**Its first full run kept nothing.** On the same 30 questions the starting prompt scored 26 and 28 (after the grading fix), and four rewrites scored 27, 27, 26 and 28, so none could be told apart from luck. With the better run at 28, only a perfect score would have won, so these questions are now too few to show a small gain. One mistake survived every prompt: Apple's 2014 revenue, where the model gives the 2024 figure. It declined the other five of the six traps in both starting runs.
 
 ## Running it
 
@@ -51,7 +84,7 @@ Run the tests with `python -m pytest`. They use fake clients and never call a pa
 
 ### Recent share counts only
 
-Some companies with several share classes stopped reporting a single cover-page share count years ago; Visa's last one is from 2010. An old count understates market value, so counts more than about a year old are ignored and the affected ratios show "—".
+Some companies with several share classes stopped reporting a single cover-page share count years ago; Visa's last one is from 2010. An old count understates market value, so counts more than about a year old are ignored and the affected ratios are left blank.
 
 ### Discount rate from CAPM
 
@@ -60,12 +93,6 @@ The risk-free rate is the 10-year Treasury yield. Beta comes from two years of w
 ### The model reads the whole 10-K
 
 Most 10-Ks are 50,000 to 150,000 tokens, well within current context windows, so the AI gets the whole filing instead of passages picked by a search step. No answer depends on that search finding the right passage. Retrieval would matter for questions across many filings at once, or for the biggest filings: JPMorgan's 10-K is about 300,000 tokens, more than Gemini's free tier accepts in a minute.
-
-### Quotes checked against the filing
-
-Claude's citations come from the source document itself. Gemini has no such feature, so it's asked to copy supporting passages word for word, and the code keeps only quotes it can find in the filing text, ignoring case, spacing and table separators. The page never shows a misquoted or invented passage.
-
-`python eval_quotes.py` measures this. It asks five companies' 10-Ks for revenue, net income and operating cash flow, grades the answers against the SEC's structured data, and adds one question no 10-K can answer. On Gemini 3.5 Flash-Lite (December 2026), all 12 figure answers were right, all 4 unanswerable questions were declined, and all 14 quotes were found in the filings. JPMorgan's four questions failed on the free tier's token limit. These are easy questions with answers in the main tables, so a perfect score says the checking works, not that harder questions would go as well.
 
 ### Earnings dates from 8-K filings
 
@@ -84,9 +111,25 @@ Finnhub's free plan returns at most 1,500 rows per call and keeps the latest dat
 
 So a Finnhub date one day before the pattern is treated as a projection: the estimate stays, and Finnhub's analyst forecast is kept. The morning or evening session always comes from the company's own filing history. The API key goes in a request header, so it never appears in a URL or log.
 
-### A whole-market screen in about 40 requests
+### A whole-market screen in about 260 requests
 
-The SEC's "frames" endpoint returns one figure, such as revenue for calendar 2025, for every filer at once. About 40 of those calls (each metric's alternative tags, for four years and two balance-sheet dates) give the screen about 4,000 companies in roughly 10 seconds, and the server keeps the result for 12 hours. The browser does the filtering, so changing a filter is instant. There's no free bulk price feed, so prices are fetched only for the 50 rows on screen.
+The SEC's "frames" endpoint returns one figure, such as revenue for calendar 2025, for every filer at once. About 160 of those calls (each metric's alternative tags, for four years and two balance-sheet dates), plus about 100 lookups to check doubtful profits, give the screen about 4,600 companies in roughly 30 seconds, within the SEC's limit of 10 a second, and the server keeps the result for 12 hours. The browser does the filtering, so changing a filter is instant. There's no free bulk price feed, so prices are fetched only for the 50 rows on screen.
+
+### Checking the numbers against each other
+
+The screener and the Analysis page get the same figures by different routes, so comparing them finds mistakes that neither shows alone. A check of 60 companies, mostly the largest, found 23 disagreements. A wider one covered the 360 largest by revenue, plus about 360 spread across the rest. Looking into them turned up real errors:
+
+- The screener gave AT&T $11 billion of net cash. It has about $160 billion of net debt, filed under a tag the screener didn't read.
+- Cardinal Health's P/E used 2016 earnings, and Johnson & Johnson's operating margin used 2015 profit, because each company had stopped using a tag and the app took the newest figure it could find.
+- Chevron, Procter & Gamble and Target showed $0 of cash.
+- About 500 companies, among them Valero, TJX and Truist, were missing from the screener because they report revenue under tags it didn't read. Many smaller banks tag no total at all, only the fees that count as contract revenue, so theirs is now net interest plus fees.
+- FedEx's profit showed as zero in the screener, and The RealReal's as $42 billion instead of a $42 million loss. SEC's bulk data gives the latest filing's figure, which for net income is often the proxy statement's, and many of those have the wrong units or sign. The screener now takes profit from the annual report.
+- Booking's P/E came out at 0.9, because a 25-for-1 split left its trailing year mixing old and new earnings per share. Filings restate only the periods they compare with, so the app now takes each company's splits from Yahoo and applies them to every figure filed earlier. That also covers a split since the last filing, such as SanDisk's.
+- About 50 screener profits had the wrong sign or were a thousand times out, because the SEC's newest figure for them came from a proxy statement (Middleby's loss showed as a profit). Any profit far from earnings per share times shares is now looked up in the 10-K.
+- PACCAR's page set today's earnings against its 2018 balance sheet, the last one with a cash figure under the tag the app read.
+- The screener counted missing capital spending as zero, so all of ConocoPhillips's operating cash flow looked free. That affected about 700 companies.
+
+Now one rule works out cash and debt for every page. Ratios only combine figures for the same twelve months. A figure that can't be found is left blank: if a company pays enough interest to imply real borrowing but the data has no debt total, as with Oracle and Ford, its debt is unknown, not zero. Five disagreements remain, such as a small company whose filing overstates its revenue a thousandfold.
 
 ### No web framework
 
@@ -100,15 +143,30 @@ An overview takes up to a minute and, with Claude, about $0.30, so each one is s
 
 Each Form 4 is a small XML file, read once and kept until the server restarts. Only purchases and sales (codes P and S) are listed. Most other lines are stock grants, option exercises and shares withheld for tax, which say little about what the person thinks of the price, so they're only counted. The many price lines of one order are added into one row per day and share class, with the average price. A trade whose price is only in a footnote shows no value, and the page says it's left out of the totals. Form 4s that the company filed about *other* companies' shares are skipped.
 
+### Value estimates on watchlist cards
+
+Each watchlist card shows the base case from the cash flow model and the bear-to-bull range, because the middle figure alone would look more certain than the model is. The model leans cautious, taking the lower of two past growth rates, so an estimate well below the price is common and isn't a reason to sell. If a company can't be valued, the card says why: Intel's free cash flow after stock compensation averages below zero over three years, and the data has no usable free cash flow for JPMorgan. Themes don't show estimates, since each one costs an extra price request. The Treasury yield and S&P 500 history are fetched once an hour and shared, rather than once per stock.
+
+### Comparing companies
+
+A $90 stock and a $1,000 stock can't share a price axis, so the Compare chart shows each one's change since the same week, dividends included. It uses only weeks that every company has, so a recent listing shortens all the lines instead of joining late at 0%. The table doesn't mark a "best" figure: a low P/E or high debt can be good or bad depending on the business. Fiscal quarters end on different dates, so one row says when each company's latest one ended.
+
 ### Watchlists in a file, saved whole
 
 Watchlists live in `watchlists.json` beside the app, not in the browser. They survive clearing the browser, work from any browser on the machine, and can be backed up or edited by hand. Each change sends every list and the server saves them all at once, through a temporary file, so a crash can't leave half a file. The Analysis page fetches the latest lists before each change, so an edit made in another tab isn't overwritten. That's simpler than separate add/remove/rename routes and fine at 20 lists of 50 tickers. The server only takes JSON: any web page you visit could send a plain-text POST to localhost, but for JSON the browser has to ask first, and this server never agrees. A file that can't be read is reported, not treated as empty, so the next save can't wipe it.
 
 ## Limits
 
-- Companies that file under IFRS (most foreign companies, which file a 20-F) have no data here.
+- Companies that file under IFRS (most foreign companies) have no data here. Foreign companies that use US accounting rules do, but those filing a 20-F, such as Alibaba, get no market value: their US-listed shares can each stand for several ordinary ones, and that ratio isn't in SEC data.
 - Companies with several share classes give their cover-page share count per class, which SEC's bulk data leaves out. The screener then uses the latest quarter's average diluted share count, as the Analysis page does. That covers Alphabet and Meta, but not companies that report no undivided count at all, such as Berkshire Hathaway. The screener's free cash flow means little for banks and insurers.
 - Visa reports shares only per class, and its classes convert to Class A at different rates, so no count can be added up from SEC data. Its Analysis page shows everything except market value and the ratios built on it. On the DCF page, enter a share count yourself.
+- Banks, card companies that take deposits, and insurers get no net cash figure or valuation, because their cash and bonds are matched by what they owe customers. A company whose total debt isn't in SEC's data, such as Ford, gets no valuation either.
+- A few companies are missing from the screener because their revenue isn't under any total, such as APA and American Homes 4 Rent.
+- Free cash flow is blank where SEC's data has no capital spending figure, as for ConocoPhillips and Cigna.
+- The valuation assumes past growth goes on, wherever it came from. Diamondback Energy grew by buying companies, so its estimate comes out at several times its price.
+- When a company has spun off a business since its latest filing, as Corteva has, its figures still include that business and its price doesn't. The Analysis page says so, and there's no valuation until the next filing.
+- Williams's revenue is too high (about $15 billion for 2025, not $12 billion), because it includes gas it resells at cost.
+- SEC's data for several utilities, such as Duke Energy and NextEra, stops at March 2026. Their pages say so.
 - ExxonMobil's new holding company hasn't filed an annual report yet, so its trailing figures are blank until it does.
 - Upcoming earnings dates are estimates unless Finnhub has what looks like an announced date. The page marks which is which.
 - Prices come from an unofficial Yahoo Finance endpoint, which can change without notice.
@@ -132,6 +190,9 @@ Watchlists live in `watchlists.json` beside the app, not in the browser. They su
 | `dcf.py`, `main.py`, `wacc.py`, `price.py` | Valuation model, CLI, discount rate, prices and Treasury yield |
 | `*.html` | The pages |
 | `static/lightweight-charts.js` | TradingView's Lightweight Charts 5.4.0 (Apache-2.0), for the candlestick chart |
-| `eval_quotes.py` | Measures filing-chat accuracy and quote checking |
+| `eval_quotes.py`, `eval_hard.py` | Measure filing-chat accuracy and quote checking |
+| `improve_prompt.py`, `prompts/` | The prompt-improvement loop, and the prompt it works on |
+| `.github/workflows/tests.yml` | Runs the tests on GitHub |
+| `docs/` | Screenshots for this page |
 | `test_dcf.py` | Tests |
 | `feature-spec.md` | Original feature research and scope |

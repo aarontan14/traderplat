@@ -26,6 +26,9 @@
   main { max-width: 980px; margin: 0 auto; padding: 24px 20px 48px; }
   h1 { font-size: 20px; margin: 0 0 4px; }
   h2 { font-size: 14px; margin: 0 0 12px; }
+  nav { display: flex; flex-wrap: wrap; gap: 4px 16px; margin-bottom: 16px; font-size: 13px; }
+  nav a { color: var(--ink-2); text-decoration: none; padding-bottom: 4px; }
+  nav a.on { color: var(--ink); font-weight: 600; border-bottom: 2px solid var(--accent); }
   .sub { color: var(--ink-2); margin: 0 0 20px; }
   .card { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 16px; }
   .inputs { display: flex; flex-wrap: wrap; gap: 12px; align-items: end; margin-bottom: 16px; }
@@ -72,8 +75,8 @@
 <body>
 <main>
   <h1>Scenario DCF</h1>
-  <p class="sub">Free cash flow valuation from SEC filings. Not investment advice.
-    <a id="to-stock" href="/stock">Stock analysis &rarr;</a> · <a href="/insights">Insights &rarr;</a> · <a href="/screener">Screener &rarr;</a> · <a href="/earnings">Earnings &rarr;</a></p>
+  <p class="sub">Free cash flow valuation from SEC filings. Not investment advice.</p>
+  <nav><a href="/insights">Insights</a><a href="/screener">Screener</a><a href="/earnings">Earnings</a><a id="to-stock" href="/stock">Analysis</a><a href="/compare">Compare</a><a class="on" href="/">Valuation (DCF)</a></nav>
 
   <form id="form">
   <div class="inputs">
@@ -135,8 +138,8 @@ const linkStock = () => $("to-stock").href = "/stock?ticker=" + encodeURICompone
 form.ticker.addEventListener("input", linkStock); linkStock();
 const pct = (x, d = 1) => (x * 100).toFixed(d) + "%";
 const money = x => "$" + x.toLocaleString(undefined, { maximumFractionDigits: 2, minimumFractionDigits: 2 });
-const dollars = x => "$" + Math.round(x).toLocaleString();  // valuations: cents would be false precision
-const vsPrice = (v, p) => (v >= p ? "+" : "") + pct(v / p - 1, 0) + " vs price";
+const dollars = x => x < 0 ? "below $0" : "$" + Math.round(x).toLocaleString();  // valuations: cents would be false precision
+const vsPrice = (v, p) => v < 0 ? "debt exceeds the value of its cash flows" : (v >= p ? "+" : "") + pct(v / p - 1, 0) + " vs price";
 const billions = x => "$" + (x / 1e9).toFixed(1) + "B";
 let growthTouched = false, discountTouched = false, lastTicker = "", timer, seq = 0;
 
@@ -188,7 +191,8 @@ function render(d) {
       (n.margins.length ? ` (${n.margins.map(m => pct(m)).join(", ")})` : "") + `; FY${n.fcf_year.slice(0, 4)} was ${billions(d.fcf_latest)}.`,
     `After ${billions(n.sbc)} stock compensation; ` +
       (n.interest_added ? "after-tax interest added back." : "no interest data, so none added back."),
-    `Balance sheet ${n.balance_date}: cash and investments ${billions(d.cash)}, debt, leases and minority interests ${billions(d.debt)}.`,
+    `Balance sheet ${n.balance_date}: cash and investments ${billions(d.cash)}, debt, leases and minority interests ${billions(d.debt)}.` +
+      (n.cash_missing ? " No cash figure found in SEC data, so it's counted as zero." : ""),
     `Shares ${(d.shares / 1e9).toFixed(2)}B (${n.shares_note}). End-of-year discounting.`,
     ...(d.wacc_parts ? [`WACC ${pct(base.discount)}: ${pct(d.wacc_parts.equity_weight, 0)} equity at ` +
       `${pct(d.wacc_parts.cost_of_equity)} (${pct(d.wacc_parts.risk_free, 2)} 10-yr Treasury on ${d.wacc_parts.rf_date} ` +
@@ -250,7 +254,7 @@ function drawHeat(s, price) {
       const c = heatColor(v, price);
       return `<td class="${i === 2 && j === 2 ? "centre" : ""}" style="background:${c.bg};color:${c.ink}"
         data-tip="${pct(s.discounts[i])} WACC, ${pct(s.terminals[j])} terminal: ${dollars(v)} (${vsPrice(v, price)})">
-        ${Math.round(v).toLocaleString()}</td>`;
+        ${v < 0 ? "&lt;0" : Math.round(v).toLocaleString()}</td>`;
     }).join("") + "</tr>";
   });
   $("heat").innerHTML = html;
@@ -265,6 +269,7 @@ document.addEventListener("mousemove", e => {
 });
 
 form.addEventListener("submit", e => { e.preventDefault(); update(); });
+if (startTicker) update();
 form.addEventListener("input", e => {
   if (e.target.type !== "range") return;
   if (e.target.name === "growth") growthTouched = true;

@@ -1,10 +1,12 @@
 """Scenario DCF for a US-listed stock.  Usage: python main.py AAPL [--price 250]"""
 import argparse
 
+import requests
+
 from dcf import (DISCOUNT_STEPS, TERMINAL_STEPS, Scenario, implied_growth, present_values, sensitivity,
                  value_per_share)
-from edgar import annual_revenue, extract_inputs, fetch_facts
-from price import fetch_price, fetch_risk_free, fetch_weekly_closes
+from edgar import annual_revenue, extract_inputs, fetch_facts, share_units_fixed, split_adjusted
+from price import fetch_price, fetch_risk_free, fetch_splits, fetch_weekly_closes
 from wacc import beta, wacc
 
 
@@ -32,6 +34,18 @@ def historical_growth(history: dict[str, float]) -> tuple[float, str]:
     return clipped, note
 
 
+def fetch_company(ticker: str) -> tuple[str, dict]:
+    """A company's name and SEC facts, restated for stock splits, with the dates of any spin-offs. If the splits can't be had, neither usually can a
+    price, so the facts are still returned."""
+    name, facts = fetch_facts(ticker)
+    facts = share_units_fixed(facts)
+    try:
+        splits, spin_offs = fetch_splits(ticker)
+        return name, {**split_adjusted(facts, splits), "spin_offs": spin_offs}
+    except (requests.RequestException, KeyError, TypeError, ValueError):
+        return name, facts
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("ticker")
@@ -45,7 +59,7 @@ def main():
     if a.price is None:
         a.price, when = fetch_price(a.ticker)
         print(f"Live price ${a.price:,.2f} as of {when}")
-    name, facts = fetch_facts(a.ticker)
+    name, facts = fetch_company(a.ticker)
     market = market_inputs(a.ticker) if a.discount is None else None
     r = analyse(name, facts, a.price, a.growth, a.discount, a.terminal, a.shares, market)
     a.discount = r["scenarios"][1]["discount"]
@@ -80,12 +94,18 @@ def main():
           f" for 5 years, fading to {a.terminal:.1%} by year 10 ({a.discount:.1%} WACC).\n")
 
 
-def market_inputs(ticker: str) -> dict:
-    """10-year Treasury yield and the stock's beta against the S&P 500 (2 years of weekly returns)."""
+def market_wide() -> dict:
+    """The CAPM inputs every stock shares, so a page valuing many stocks can fetch them once."""
     from datetime import date
     risk_free, rf_date = fetch_risk_free(date.today().year)
-    return {"risk_free": risk_free, "rf_date": rf_date,
-            "beta": beta(fetch_weekly_closes(ticker), fetch_weekly_closes("^GSPC"))}
+    return {"risk_free": risk_free, "rf_date": rf_date, "index": fetch_weekly_closes("^GSPC")}
+
+
+def market_inputs(ticker: str, wide: dict | None = None) -> dict:
+    """10-year Treasury yield and the stock's beta against the S&P 500 (2 years of weekly returns)."""
+    wide = wide or market_wide()
+    return {"risk_free": wide["risk_free"], "rf_date": wide["rf_date"],
+            "beta": beta(fetch_weekly_closes(ticker), wide["index"])}
 
 
 def analyse(name: str, facts: dict, price: float, growth: float | None = None, discount: float | None = None,
@@ -94,7 +114,8 @@ def analyse(name: str, facts: dict, price: float, growth: float | None = None, d
     With no discount rate given, WACC comes from `market` (see market_inputs), or 9% if that is missing."""
     inp, history, notes = extract_inputs(facts, shares)
     if inp.fcf <= 0:
-        raise SystemExit(f"{name} has negative free cash flow; a DCF on it isn't meaningful.")
+        raise SystemExit(f"{name}'s free cash flow after stock compensation is negative ({notes['fcf_method']}); "
+                         "a DCF on it isn't meaningful.")
     wacc_parts = None
     if discount is not None:
         discount_note = "set by you"

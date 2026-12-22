@@ -20,7 +20,7 @@
          font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
   main { max-width: 1200px; margin: 0 auto; padding: 24px 20px 48px; }
   h1 { font-size: 20px; margin: 0 0 4px; }
-  nav { display: flex; gap: 16px; margin-bottom: 16px; font-size: 13px; }
+  nav { display: flex; flex-wrap: wrap; gap: 4px 16px; margin-bottom: 16px; font-size: 13px; }
   nav a { color: var(--ink-2); text-decoration: none; padding-bottom: 4px; }
   nav a.on { color: var(--ink); font-weight: 600; border-bottom: 2px solid var(--accent); }
   .sub { color: var(--ink-2); margin: 0 0 16px; }
@@ -52,7 +52,7 @@
   <h1>Screener</h1>
   <p class="sub">Every US company that files a 10-K, filtered on its latest full year. Figures from SEC filings;
     prices from Yahoo Finance for the top 50 rows only. Not investment advice.</p>
-  <nav><a href="/insights">Insights</a><a class="on" href="/screener">Screener</a><a href="/earnings">Earnings</a><a href="/stock">Analysis</a><a href="/">Valuation (DCF)</a></nav>
+  <nav><a href="/insights">Insights</a><a class="on" href="/screener">Screener</a><a href="/earnings">Earnings</a><a href="/stock">Analysis</a><a href="/compare">Compare</a><a href="/">Valuation (DCF)</a></nav>
   <div class="filters" id="filters">
     <label>Revenue at least ($B)<input data-key="revenue" data-scale="1e9" type="number" step="any" value="1"></label>
     <label>Revenue growth at least (%)<input data-key="revenue_growth" data-scale="0.01" type="number" step="any"></label>
@@ -78,7 +78,7 @@ const COLS = [  // key, label, format; P/E and FCF yield need a price, so only t
 ];
 const TOP = 50;
 let all = [], sort = { key: "revenue", dir: -1 };
-const prices = {};  // ticker -> price or null, fetched once per page load
+const prices = {};  // ticker -> {price, splits} or null, fetched once per page load
 const esc = s => s.replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
 function money(v) {
   if (v == null) return "—";
@@ -88,9 +88,10 @@ function money(v) {
 const pct = v => v == null ? "—" : `${v < 0 ? "−" : ""}${Math.abs(v * 100).toFixed(1)}%`;
 
 function withPrice(r) {
-  const p = prices[r.ticker];
-  if (p == null || !r.shares) return r;
-  const cap = p * r.shares;
+  if (prices[r.ticker] == null || !r.shares) return r;
+  const p = prices[r.ticker].price;
+  // the share count is from the last filing; any split since then isn't in it (SanDisk)
+  const cap = p * prices[r.ticker].splits.reduce((n, [day, factor]) => day > r.shares_date ? n * factor : n, r.shares);
   return { ...r, market_cap: cap, pe: r.net_income == null ? null : cap / r.net_income,
            fcf_yield: r.fcf == null ? null : r.fcf / cap };
 }

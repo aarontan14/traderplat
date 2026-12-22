@@ -20,7 +20,7 @@
          font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
   main { max-width: 1200px; margin: 0 auto; padding: 24px 20px 48px; }
   h1 { font-size: 20px; margin: 0 0 4px; }
-  nav { display: flex; gap: 16px; margin-bottom: 16px; font-size: 13px; }
+  nav { display: flex; flex-wrap: wrap; gap: 4px 16px; margin-bottom: 16px; font-size: 13px; }
   nav a { color: var(--ink-2); text-decoration: none; padding-bottom: 4px; }
   nav a.on { color: var(--ink); font-weight: 600; border-bottom: 2px solid var(--accent); }
   .sub { color: var(--ink-2); margin: 0 0 16px; }
@@ -42,6 +42,10 @@
   dl { margin: 0; display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; font-size: 12px;
        font-variant-numeric: tabular-nums; }
   dt { color: var(--ink-2); } dd { margin: 0; font-weight: 600; }
+  .fair { border-top: 1px solid var(--border); margin-top: 10px; padding-top: 8px; font-size: 12px;
+          font-variant-numeric: tabular-nums; }
+  .fair .top { flex-wrap: wrap; }
+  .fair b { font-weight: 600; } .fair span { color: var(--ink-2); }
   .muted { color: var(--ink-2); font-size: 12px; }
   .tip { position: fixed; pointer-events: none; background: var(--ink); color: var(--surface); padding: 6px 8px;
          border-radius: 6px; font-size: 12px; display: none; white-space: nowrap; font-variant-numeric: tabular-nums; }
@@ -64,7 +68,7 @@
             border: 1px solid var(--border); border-radius: 50%; cursor: pointer; opacity: 0; }
   .slot:hover .remove, .remove:focus-visible { opacity: 1; }
   @media (hover: none) { .remove { opacity: 1; } }
-  .slot.editing .top:first-child { padding-right: 28px; }
+  .slot.editing .card > .top:first-child { padding-right: 28px; }
   .empty { grid-column: 1 / -1; color: var(--ink-2); padding: 24px 0; }
   @media (max-width: 900px) { .grid { grid-template-columns: repeat(2, 1fr); } }
   @media (max-width: 560px) { .grid { grid-template-columns: 1fr; } }
@@ -74,7 +78,7 @@
 <main>
   <h1>Insights</h1>
   <p class="sub">Your watchlists and stocks grouped by theme. Financials from SEC filings, prices from Yahoo Finance. Not investment advice.</p>
-  <nav><a class="on" href="/insights">Insights</a><a href="/screener">Screener</a><a href="/earnings">Earnings</a><a href="/stock">Analysis</a><a href="/">Valuation (DCF)</a></nav>
+  <nav><a class="on" href="/insights">Insights</a><a href="/screener">Screener</a><a href="/earnings">Earnings</a><a href="/stock">Analysis</a><a href="/compare">Compare</a><a href="/">Valuation (DCF)</a></nav>
   <div class="themes" id="themes" role="group" aria-label="Theme"></div>
   <form class="tools" id="tools" hidden>
     <input id="add" placeholder="Add ticker" aria-label="Ticker to add" autocomplete="off" maxlength="10">
@@ -93,6 +97,7 @@
 let THEMES = {}, LISTS = {};
 let canSave = true;  // false when watchlists.json couldn't be read: a save would overwrite it
 let current = null;  // {kind: "list" | "theme", name}
+const values = {};  // ticker -> promise of /api/dcf data
 const cache = {};  // ticker -> promise of /api/stock data, so switching back to a theme is instant
 let shown = 0;     // guards against a slow theme's cards landing after the user picked another
 
@@ -103,6 +108,29 @@ const times = v => v == null || v <= 0 ? "—" : v.toFixed(1) + "×";
 function load(ticker) {
   return cache[ticker] ??= fetch("/api/stock?ticker=" + ticker)
     .then(r => r.json()).then(d => { if (d.error) throw new Error(d.error); return d; });
+}
+
+function value(ticker, price) {
+  // The card's price is passed in, so the estimate is compared with the price shown and Yahoo isn't asked twice.
+  return values[ticker] ??= fetch(`/api/dcf?ticker=${ticker}&price=${price}`)
+    .then(r => r.json()).then(d => { if (d.error) throw new Error(d.error); return d; });
+}
+
+function fair(el, t, price) {
+  // Watchlists only: each estimate costs extra price requests. The bear and bull cases are always shown, because
+  // the middle figure alone would look more certain than a cash flow model can be.
+  const box = document.createElement("div");
+  box.className = "fair"; box.innerHTML = "<span>Estimating value…</span>";
+  el.append(box);
+  value(t, price).then(d => {
+    const [bear, base, bull] = d.scenarios.map(s => s.value), usd = v => v == null ? "n/a" : v < 0 ? "below $0" : "$" + Math.round(v).toLocaleString();
+    const gap = Math.round((base / d.price - 1) * 100);
+    box.innerHTML = `<div class="top"><span>DCF estimate</span><b>${usd(base)}${base < 0 ? "" : ` (${gap < 0 ? "−" : "+"}${Math.abs(gap)}% vs price)`}</b></div>
+      <div class="top"><span>Bear to bull</span><b>${usd(bear)} to ${usd(bull)}</b></div>`;
+    box.title = `Base case: ${pct(d.scenarios[1].growth)} growth, ${pct(d.scenarios[1].discount)} discount rate (${d.discount_note})`;
+  }, e => {  // the reason only; the advice after it is for the valuation page
+    box.innerHTML = `<span>No DCF estimate: ${esc(e.message.split(/[:;]/)[0])}</span>`; box.title = e.message;
+  });
 }
 
 function spark(closes) {
@@ -116,7 +144,7 @@ function spark(closes) {
     <circle r="4" fill="var(--s1)" stroke="var(--surface)" stroke-width="2" style="display:none"/></svg>`};
 }
 
-function card(t, d) {
+function card(t, d, own) {
   const s = d.summary, sp = spark(d.closes);
   const chg = sp.v.length > 1 ? sp.v.at(-1) / sp.v[0] - 1 : null;
   const el = document.createElement("a");
@@ -128,6 +156,7 @@ function card(t, d) {
     <dl><div><dt>P/E</dt><dd>${times(s.pe)}</dd></div><div><dt>FCF yield</dt><dd>${pct(s.fcf_yield)}</dd></div>
         <div><dt>Revenue YoY</dt><dd>${pct(s.revenue_growth)}</dd></div></dl>`;
   hover(el.querySelector("svg"), sp);
+  if (own) fair(el, t, d.price);
   return el;
 }
 
@@ -170,7 +199,7 @@ function show(kind, name) {
       slot.append(x);
     }
     grid.append(slot);
-    load(t).then(d => { if (mine === shown) slot.firstChild.replaceWith(card(t, d)); },
+    load(t).then(d => { if (mine === shown) slot.firstChild.replaceWith(card(t, d, own)); },
                  e => { if (mine === shown) slot.querySelector("p").textContent = e.message; });
   }
 }
@@ -224,7 +253,7 @@ async function edit(lists) {
 
 document.getElementById("tools").onsubmit = async e => {
   e.preventDefault();
-  const input = document.getElementById("add"), t = input.value.trim().toUpperCase(), name = current.name;
+  const input = document.getElementById("add"), t = input.value.trim().toUpperCase().replaceAll(".", "-"), name = current.name;
   if (!t) return;
   if (LISTS[name].includes(t)) { document.getElementById("err").textContent = `${t} is already in ${name}.`; return; }
   if (await edit({...LISTS, [name]: [...LISTS[name], t]})) input.value = "";
