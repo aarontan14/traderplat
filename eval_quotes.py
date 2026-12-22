@@ -68,8 +68,8 @@ def with_retry(call):
             time.sleep(60)
 
 
-def ask_with_retry(filing: dict, question: str) -> dict:
-    return with_retry(lambda: ask(filing, question))
+def ask_with_retry(filing: dict, question: str, history: list[dict] = ()) -> dict:
+    return with_retry(lambda: ask(filing, question, history=history))
 
 
 def summarise(rows: list[dict]) -> dict:

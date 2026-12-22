@@ -116,12 +116,11 @@ def score(prompt: str, split: str) -> dict:
     rows = eval_hard.run(TRAIN if split == "train" else TEST, out=f"improve-runs/{_runs:02d}-{split}.json",
                          loader=_cached)["rows"]
     done = [r for r in rows if "error" not in r]
-    text = {q: question for q, question, _ in eval_hard.QUESTIONS}
     return {
         "correct": sum(r["correct"] for r in done),
         "traps": sum(r["correct"] for r in done if r["kind"] == "decline"),
         "total": len(done), "errors": len(rows) - len(done),
-        "failures": [{"question": text[r["question"]], "expected": r["truth"] if r["kind"] != "decline"
+        "failures": [{"question": " / then: ".join([*r.get("after", []), r["asked"]]), "expected": r["truth"] if r["kind"] != "decline"
                       else "decline: the filing doesn't contain this", "answer": r["answer"][:500]}
                      for r in done if not r["correct"]],
     }

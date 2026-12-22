@@ -1024,6 +1024,44 @@ def test_hard_eval_truths_come_from_the_fiscal_year_before_filing():
     assert t["dividends"] == [] and t["unrecognized_tax"] == []  # not reported: the question is skipped
 
 
+def _eval_facts():
+    y = lambda n: (f"{n}-01-01", f"{n}-12-31")
+    a = lambda *v: [(*y(n), x, "10-K") for n, x in zip((2023, 2024, 2025), v)]
+    return _company_facts(Revenues=a(800e6, 900e6, 1000e6), NetIncomeLoss=a(80e6, 100e6, 150e6), OperatingIncomeLoss=a(100e6, 120e6, 200e6),
+                          NetCashProvidedByUsedInOperatingActivities=a(100e6, 200e6, 250e6), PaymentsToAcquirePropertyPlantAndEquipment=a(20e6, 40e6, 50e6),
+                          PaymentsOfDividends=a(1e6, 2e6, 30e6), PaymentsForRepurchaseOfCommonStock=a(1e6, 2e6, 70e6))
+
+
+def test_harder_eval_truths_are_worked_out_from_the_same_filing():
+    from eval_hard import FOLLOW_UPS, HARDER, truths
+    t = truths(_eval_facts(), filed="2026-02-01")
+    assert t["fcf"] == [200e6] and t["fcf_change"] == [pytest.approx(0.25)] and t["capex_share"] == [0.2]
+    assert t["older_income"] == [80e6] and t["then_prior"] == [100e6] and t["then_change"] == [pytest.approx(0.5)]
+    assert t["then_total"] == [100e6] and t["then_recover"] == [120e6] and t["planted_margin"] == [0.15]
+    assert all(q in t for q, _, kind in [*HARDER, *sum(FOLLOW_UPS, [])] if kind != "decline")
+
+
+def test_follow_up_eval_sends_the_models_own_answers_and_one_planted_mistake(monkeypatch, tmp_path):
+    import eval_hard
+    sent = []
+    def reply(filing, question, history):
+        sent.append((question, history))
+        if "two add up" in question:
+            raise RuntimeError("overloaded")
+        return {"parts": [{"text": f"answer {len(sent)}", "quotes": []}]}
+    monkeypatch.setattr(eval_hard, "ask_with_retry", reply)
+    monkeypatch.setattr(eval_hard.time, "sleep", lambda s: None)
+    loader = lambda t: ({"filed": "2026-02-01", "text": "t"}, _eval_facts())
+    out = eval_hard.run(["X"], str(tmp_path / "r.json"), loader, sets=("follow-ups",))
+    assert sent[0][1] == [] and sent[2][1] == [{"q": sent[0][0], "a": "answer 1"}, {"q": "And the year before?", "a": "answer 2"}]
+    assert sent[3][1] == []  # a new conversation starts clean
+    assert "$188 million" in sent[-1][1][0]["a"]  # planted: 1.25 x 150
+    assert out["summary"]["asked"] == 10 and out["summary"]["errors"] == 1
+    sent.clear()
+    eval_hard.run(["X"], str(tmp_path / "r.json"), loader, sets=("harder",), only=["next_revenue"])
+    assert [q for q, _ in sent] == ["What was total revenue in fiscal year 2026?"]
+
+
 def _score(correct, traps=2, failures=()):
     return {"correct": correct, "traps": traps, "total": 20, "failures": list(failures)}
 
