@@ -57,6 +57,7 @@
   .tip { position: fixed; pointer-events: none; background: var(--ink); color: var(--surface); padding: 6px 8px;
          border-radius: 6px; font-size: 12px; display: none; white-space: pre; font-variant-numeric: tabular-nums; }
   @media (max-width: 560px) {
+    input:not([type=range]):not([type=checkbox]) { font-size: 16px; }  /* iPhones zoom the page in on a field with smaller text */
     th, td { padding: 7px 8px; font-size: 12px; } thead .meta { max-width: 90px; }
     tbody tr:not(.group) > th { white-space: normal; min-width: 92px; }
   }

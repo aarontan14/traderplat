@@ -54,6 +54,14 @@
   td.num, th.num { text-align: right; }
   .card { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 14px; margin-top: 20px; overflow-x: auto; }
   @media (max-width: 900px) { .week { grid-template-columns: 1fr; } .day { min-height: 0; } }
+  @media (max-width: 560px) {
+    .week { gap: 6px; }
+    .day:not(:has(.ev)) { display: flex; justify-content: space-between; align-items: baseline; padding: 6px 10px; }
+    .day:not(:has(.ev)) h2 { margin: 0; gap: 8px; } .day:not(:has(.ev)) p { margin: 0; }
+    td, th { white-space: nowrap; }
+    th:first-child, td:first-child { position: sticky; left: -14px; background: var(--surface); border-right: 1px solid var(--border); }
+    td:first-child .muted { display: block; max-width: 96px; overflow: hidden; text-overflow: ellipsis; }
+  }
 </style>
 </head>
 <body>
