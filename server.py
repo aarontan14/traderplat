@@ -18,7 +18,7 @@ from google.genai import errors as gemini_errors
 from price import fetch_daily, fetch_price, fetch_quote, fetch_weekly_closes
 from filing import ask, brief, brief_version, find_10k, latest_10k
 from main import analyse, fetch_company, market_inputs, market_wide
-from earnings import fetch_calendar, from_calendar, next_report, report_dates, with_results
+from earnings import fetch_calendar, from_calendar, next_report, report_dates, report_url, with_results
 from edgar import fetch_submissions
 from stock import analyse_stock, series
 from screener import PREFERRED, fetch_screen
@@ -276,10 +276,11 @@ def handle_earnings(query: str, subs=fetch_submissions, fetch=fetch_company, cal
     if not ticker:
         return 400, {"error": "Enter a ticker."}
     try:
-        name, _, recent = _recent_filings(ticker, subs)
+        name, cik, recent = _recent_filings(ticker, subs)
         if ticker not in _cache:
             _cache[ticker] = fetch(ticker)
         reports = with_results(report_dates(recent), series(_cache[ticker][1]))
+        reports = [r | {"url": report_url(cik, recent, r["quarter_end"])} if "eps_year_earlier" in r else r for r in reports]
         entries, note = calendar()
         return 200, {"name": name, "ticker": ticker, "reports": reports[:8], "calendar_note": note,
                      "next": from_calendar(entries.get(ticker) or entries.get(ticker.replace("-", ".")), reports, next_report(reports))}

@@ -52,11 +52,24 @@ def next_report(reports: list[dict]) -> dict | None:
             "time": usual, "estimated": True}
 
 
-def _yoy(values: dict[str, float], end: str) -> float | None:
+def _year_earlier(values: dict[str, float], end: str) -> float | None:
     prior = [e for e in values if 350 <= _days(e, end) <= 380]
-    if end not in values or not prior or values[prior[-1]] <= 0:
+    return values[prior[-1]] if prior else None
+
+
+def _yoy(values: dict[str, float], end: str) -> float | None:
+    prior = _year_earlier(values, end)
+    if end not in values or prior is None or prior <= 0:
         return None  # growth from a loss isn't meaningful
-    return values[end] / values[prior[-1]] - 1
+    return values[end] / prior - 1
+
+
+def lopsided(revenue_yoy: float | None, eps_yoy: float | None) -> bool:
+    """EPS at least halved or doubled, and sales moved less than a fifth as much, or the other way. Usually one of the two quarters holds a
+    one-off: a lawsuit (Johnson & Johnson's $0.09), a write-down, a tax charge."""
+    if revenue_yoy is None or eps_yoy is None:
+        return False
+    return revenue_yoy > eps_yoy / 5 if eps_yoy <= -0.5 else eps_yoy >= 1 and revenue_yoy < eps_yoy / 5
 
 
 def with_results(reports: list[dict], s: dict) -> list[dict]:
@@ -72,9 +85,19 @@ def with_results(reports: list[dict], s: dict) -> list[dict]:
         if q and (_days(q, r["date"]) < 10 or q in seen):
             continue
         seen.add(q)
-        out.append(r | {"quarter_end": q, "revenue": rev.get(q), "revenue_yoy": _yoy(rev, q) if q else None,
-                        "eps": eps.get(q), "eps_yoy": _yoy(eps, q) if q else None})
+        r = r | {"quarter_end": q, "revenue": rev.get(q), "revenue_yoy": _yoy(rev, q) if q else None,
+                 "eps": eps.get(q), "eps_yoy": _yoy(eps, q) if q else None}
+        out.append(r | ({"eps_year_earlier": _year_earlier(eps, q)} if lopsided(r["revenue_yoy"], r["eps_yoy"]) else {}))
     return out[::-1]
+
+
+def report_url(cik: int, recent: dict, quarter_end: str) -> str | None:
+    """The 10-Q or 10-K for a quarter. Its date can be a few days off the quarter's in the data."""
+    for form, period, accession, document in zip(recent["form"], recent["reportDate"], recent.get("accessionNumber", []),
+                                                 recent.get("primaryDocument", [])):
+        if form in ("10-Q", "10-K") and document and abs(_days(period, quarter_end)) <= 7:
+            return f"https://www.sec.gov/Archives/edgar/data/{cik}/{accession.replace('-', '')}/{document}"
+    return None
 
 
 def _page(start: str, end: str, key: str) -> list[dict]:

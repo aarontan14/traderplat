@@ -11,7 +11,7 @@ A stock research app that runs on your own machine and is built on US companies'
 | | |
 |---|---|
 | ![Insights page showing a watchlist of six stocks](docs/insights.png) | ![Earnings page showing one week of reports](docs/earnings.png) |
-| **Insights** (`/insights`): your watchlists, then stocks grouped by theme. Each card shows the price, a one-year chart, P/E, free cash flow yield and revenue growth. Watchlist cards also show the cash flow model's estimate, from bear to bull. | **Earnings** (`/earnings`): when companies report, what they reported and when they report next. It opens on your watchlists, if you have any. |
+| **Insights** (`/insights`): your watchlists, then stocks grouped by theme. Each card shows the price, a one-year chart, P/E, free cash flow yield and revenue growth. Watchlist cards also show the cash flow model's estimate, from bear to bull. | **Earnings** (`/earnings`): when companies report, what they reported and when they report next. EPS swings far out of line with sales are marked as possible one-offs, with a link to the report. It opens on your watchlists, if you have any. |
 | ![Screener page with filters and a table of companies](docs/screener.png) | ![Valuation page for Coca-Cola with bear, base and bull cases](docs/valuation.png) |
 | **Screener** (`/screener`): companies that file a 10-K, filtered on revenue, growth, margins and net cash. The top 50 results also get market cap, P/E and FCF yield. | **Valuation** (`/`): a discounted cash flow model with bear, base and bull cases and an estimated discount rate. You can also ask questions of the latest 10-K, and follow up on the answers. |
 

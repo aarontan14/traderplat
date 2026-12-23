@@ -47,6 +47,7 @@
   .ev .name { color: var(--ink-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; display: block; }
   .tag { font-size: 10px; font-weight: 600; text-transform: uppercase; color: var(--ink-2); border: 1px dashed var(--border);
          border-radius: 4px; padding: 0 4px; margin-left: 4px; }
+  .oneoff { display: block; white-space: nowrap; } .oneoff a { color: var(--accent); }
   .up { color: var(--good); } .down { color: var(--bad); }
   table { width: 100%; border-collapse: collapse; margin-top: 8px; font-size: 13px; font-variant-numeric: tabular-nums; }
   th { text-align: left; font-size: 11px; font-weight: 600; color: var(--ink-2); text-transform: uppercase; letter-spacing: .04em; }
@@ -87,6 +88,7 @@
     <h2>Latest results and next dates</h2>
     <table><thead><tr><th>Company</th><th>Last report</th><th>Quarter</th><th class="num">Revenue YoY</th>
       <th class="num">EPS</th><th class="num">EPS YoY</th><th>Next report</th><th class="num">EPS forecast</th></tr></thead><tbody id="rows"></tbody></table>
+    <p class="muted" id="oneoff-note" hidden><b>One-off?</b> EPS at least halved or doubled, while sales changed less than a fifth as much or went the other way. One of the two quarters may include something unusual, such as a lawsuit or a write-down. The link opens the latest quarter's report.</p>
   </div>
 </main>
 <script>
@@ -100,6 +102,8 @@ const monday = t => t - ((new Date(t).getUTCDay() + 6) % 7) * DAY;
 const pct = v => v == null ? "—" : `<span class="${v >= 0 ? "up" : "down"}">${v >= 0 ? "+" : ""}${(v * 100).toFixed(1)}%</span>`;
 const eps = v => v == null ? "—" : (v < 0 ? "−$" : "$") + Math.abs(v).toFixed(2);
 const tag = e => `<span class="tag">${e.estimated ? "est." : "Finnhub"}</span>`;
+const oneOff = r => r.eps_year_earlier == null ? "" : `<span class="muted oneoff">was ${eps(r.eps_year_earlier)} · ` +
+  (r.url ? `<a href="${esc(r.url)}" target="_blank" rel="noopener">one-off?</a>` : "one-off?") + "</span>";
 const short = name => name.replace(/,? (INC|CORP|CO|COMPANY|CORPORATION|HOLDINGS|GROUP|PLC)\b.*$/i, "").replace(/ &$/, "");
 
 const now = new Date(), todayT = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate());
@@ -162,10 +166,11 @@ function renderTable() {
     return `<tr><td><a href="/stock?ticker=${d.ticker}"><b>${d.ticker}</b></a> <span class="muted">${esc(short(d.name))}</span></td>
       <td>${r.date ? `${label(utc(r.date), {day: "numeric", month: "short", year: "numeric"})} <span class="muted">${r.time}</span>` : "—"}</td>
       <td>${r.quarter_end ? label(utc(r.quarter_end), {month: "short", year: "numeric"}) : '<span class="muted">not filed yet</span>'}</td>
-      <td class="num">${pct(r.revenue_yoy)}</td><td class="num">${eps(r.eps)}</td><td class="num">${pct(r.eps_yoy)}</td>
+      <td class="num">${pct(r.revenue_yoy)}</td><td class="num">${eps(r.eps)}</td><td class="num">${pct(r.eps_yoy)}${oneOff(r)}</td>
       <td>${n ? `${label(utc(n.date), {weekday: "short", day: "numeric", month: "short"})} <span class="muted">${n.time}</span>${tag(n)}` : "—"}</td>
       <td class="num">${n?.eps_estimate == null ? "—" : eps(n.eps_estimate)}</td></tr>`;
   }).join("");
+  document.getElementById("oneoff-note").hidden = !rows.some(d => d.reports[0]?.eps_year_earlier != null);
 }
 
 function renderStatus() {
