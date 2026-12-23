@@ -104,6 +104,7 @@
   .watch .menu button { width: 100%; text-align: left; background: none; color: var(--accent); font-weight: 500; padding: 6px 8px; }
   .watch .menu .error, .watch .menu .meta { padding: 4px 8px; margin: 0; font-size: 12px; }
   .watch .menu a { display: block; padding: 6px 8px; font-size: 12px; }
+  @media (max-width: 560px) { input:not([type=range]):not([type=checkbox]) { font-size: 16px; min-width: 0; } }  /* iPhones zoom the page in on a field with smaller text */
   @media (max-width: 560px) { .watch .menu { left: auto; right: 0; } }
   @media (max-width: 900px) { .cases { grid-template-columns: 1fr; } .grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } .strip { grid-template-columns: repeat(2, 1fr); } }
 </style>

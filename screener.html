@@ -45,6 +45,13 @@
           text-overflow: ellipsis; vertical-align: bottom; }
   .down { color: var(--bad); }
   .muted { color: var(--ink-2); font-size: 12px; }
+  @media (max-width: 560px) {
+    .filters { display: grid; grid-template-columns: 1fr 1fr; }
+    .filters input { width: 100%; box-sizing: border-box; font-size: 16px; }  /* iPhones zoom the page in on a field with smaller text */
+    th:first-child, td:first-child { position: sticky; left: 0; z-index: 1; background: var(--surface);
+      border-right: 1px solid var(--border); }
+    .name { display: block; max-width: 96px; }
+  }
 </style>
 </head>
 <body>
