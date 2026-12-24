@@ -805,6 +805,34 @@ def test_reported_results_pair_each_release_with_its_quarter():
     assert [r["date"] for r in with_results(early, s)] == ["2026-10-15"]
 
 
+def test_a_lopsided_eps_swing_shows_the_year_before_and_links_the_report():
+    from earnings import lopsided, report_url, with_results
+    assert lopsided(0.06, -0.96) and lopsided(-0.04, 3.9)  # Johnson & Johnson, Starbucks
+    assert lopsided(0.12, -0.6) and not lopsided(-0.2, -0.6)  # UnitedHealth: sales rose; then sales falling too
+    assert lopsided(0.26, 2.65) and not lopsided(0.33, 1.11)  # Meta after a tax charge; ExxonMobil on oil prices
+    assert not lopsided(0.06, -0.3) and not lopsided(1.0, 1.5) and not lopsided(0.06, None)  # sales doubled too; from a loss
+    s = {"revenue": {"quarterly": {"2025-09-28": 100.0, "2026-09-27": 106.0}},
+         "eps": {"quarterly": {"2025-09-28": 2.12, "2026-09-27": 0.09}}}
+    release = [{"date": "2026-10-13", "time": "before open"}]
+    assert with_results(release, s)[0]["eps_year_earlier"] == 2.12
+    s["eps"]["quarterly"]["2026-09-27"] = 2.3
+    assert "eps_year_earlier" not in with_results(release, s)[0]
+    recent = {"form": ["8-K", "10-Q", "10-Q"], "reportDate": ["2026-10-13", "2026-09-30", "2026-06-28"],
+              "accessionNumber": ["1-1-1", "0000200406-26-000197", "2-2-2"], "primaryDocument": ["a.htm", "q3.htm", "q2.htm"]}
+    assert report_url(200406, recent, "2026-09-27") == "https://www.sec.gov/Archives/edgar/data/200406/000020040626000197/q3.htm"
+    assert report_url(200406, recent, "2025-09-28") is None
+
+    import server
+    from unittest.mock import patch
+    server._cache.clear(); server._submissions.clear()
+    recent |= {"items": ["2.02", "", ""], "acceptanceDateTime": ["2026-10-13T10:30:00.000Z"] * 3}
+    s["eps"]["quarterly"]["2026-09-27"] = 0.09
+    with patch.object(server, "series", lambda facts: s):
+        status, body = server.handle_earnings("ticker=tst", lambda t: ("Test Co", 200406, recent), lambda t: ("Test Co", {}), lambda: ({}, ""))
+    assert status == 200 and body["reports"][0]["eps_year_earlier"] == 2.12 and body["reports"][0]["url"].endswith("/q3.htm")
+    server._cache.clear(); server._submissions.clear()
+
+
 def test_api_earnings_returns_history_and_next_date():
     import server
     server._cache.clear(); server._submissions.clear()

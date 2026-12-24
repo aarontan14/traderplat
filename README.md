@@ -11,7 +11,7 @@ A stock research app that runs on your own machine and is built on US companies'
 | | |
 |---|---|
 | ![Insights page showing a watchlist of six stocks](docs/insights.png) | ![Earnings page showing one week of reports](docs/earnings.png) |
-| **Insights** (`/insights`): your watchlists, then stocks grouped by theme. Each card shows the price, a one-year chart, P/E, free cash flow yield and revenue growth. Watchlist cards also show the cash flow model's estimate, from bear to bull. | **Earnings** (`/earnings`): when companies report, what they reported and when they report next. It opens on your watchlists, if you have any. |
+| **Insights** (`/insights`): your watchlists, then stocks grouped by theme. Each card shows the price, a one-year chart, P/E, free cash flow yield and revenue growth. Watchlist cards also show the cash flow model's estimate, from bear to bull. | **Earnings** (`/earnings`): when companies report, what they reported and when they report next. EPS swings far out of line with sales are marked as possible one-offs, with a link to the report. It opens on your watchlists, if you have any. |
 | ![Screener page with filters and a table of companies](docs/screener.png) | ![Valuation page for Coca-Cola with bear, base and bull cases](docs/valuation.png) |
 | **Screener** (`/screener`): companies that file a 10-K, filtered on revenue, growth, margins and net cash. The top 50 results also get market cap, P/E and FCF yield. | **Valuation** (`/`): a discounted cash flow model with bear, base and bull cases and an estimated discount rate. You can also ask questions of the latest 10-K, and follow up on the answers. |
 
@@ -43,7 +43,7 @@ Mostly, and the exceptions are the interesting part. Answers are graded automati
 
 **New questions: 91 out of 104, with two clear weak spots.** Because the first ten questions had become too easy, `eval_hard.py` now adds calculations, older columns, similar-looking note figures and follow-up conversations. One run on five companies (Gemini 3.5 Flash-Lite, December 2026) got every note figure and plain follow-up right. Of the 13 misses:
 
-- **Nine were refusals to calculate.** It found both cash flow figures, then said the filing "doesn't cover" the difference between them or the percentage change. The prompt tells it to use only the filing, and it takes that too literally.
+- **Nine were refusals to calculate.** It found both cash flow figures, then said the filing "doesn't cover" the difference between them or the percentage change. The prompt told it to use only the filing, and it took that too literally.
 - **Four gave 2024's figure for 2014.** Asked for a year the filing leaves out, it relabelled the closest-looking column.
 - **It didn't repeat a planted mistake.** Given a wrong earlier answer for net income, it never used the wrong figure, though it also declined to work out the margin.
 
@@ -52,6 +52,16 @@ Mostly, and the exceptions are the interesting part. Answers are graded automati
 **A warning for the mistake no prompt has fixed.** The model still gives 2024's figure for 2014, with a genuine quote beside it. So the app checks: if a question names a year outside the filing's yearly figures, and the answer gives figures but no quote mentions that year, the page says to check the year. Replayed over 587 saved answers from five companies, it flagged all 31 wrong-year answers and none of the others. Those answers cover only a few missing years, so other questions may do less well.
 
 **Its first full run kept nothing.** On the same 30 questions the starting prompt scored 26 and 28 (after the grading fix), and four rewrites scored 27, 27, 26 and 28, so none could be told apart from luck. With the better run at 28, only a perfect score would have won, so these questions are now too few to show a small gain. One mistake survived every prompt: Apple's 2014 revenue, where the model gives the 2024 figure. It declined the other five of the six traps in both starting runs.
+
+**Its second run found a better prompt.** Aimed at the weak spots above, it added two instructions: work out differences, ratios and percentages from the filing's figures, and use no memory or outside figures.
+
+| | Before | After |
+|---|---|---|
+| Training companies, two runs, out of 48 | 33 and 35 | 40 and 43 |
+| Costco and Microsoft, one run, out of 61 | 49 | 52 |
+| Trick questions declined there, out of 10 | 6 | 6 |
+
+The gain on companies it never trained on is small, and each prompt had one run there, so the training runs are the stronger evidence. It now does most calculations it used to refuse, but often still won't work out a margin after a planted wrong answer, and still gives 2024's figure for 2014, which is why the app checks for that itself.
 
 ## Running it
 
