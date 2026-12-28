@@ -126,6 +126,11 @@ def series(facts: dict) -> dict[str, dict[str, dict[str, float]]]:
                     if all(e in out[n][k] for n in names)} for k in KEEP}
     out["fcf"] = combine(lambda o, c: o - c, "ocf", "capex")
     out["fcf_after_sbc"] = combine(lambda o, c, s: o - c - s, "ocf", "capex", "sbc")
+    # AMD splits its depreciation and amortization in two, and has no total.
+    split = [periods(gaap.get(t, {}).get("units", {}).get("USD", [])) for t in ("OtherDepreciationAndAmortization", "AmortizationOfIntangibleAssets")]
+    for k in KEEP:
+        both = {e: v + split[1][k][e] for e, v in split[0][k].items() if e in split[1][k]}
+        out["d_and_a"][k] = dict(sorted((both | out["d_and_a"][k]).items()))
     out["ebitda"] = combine(lambda o, d: o + d, "operating_income", "d_and_a")
     newest = max(out["net_income"]["quarterly"], default="")
     if newest and _days(max(out["operating_income"]["quarterly"], default="1900-01-01"), newest) > 400 \
@@ -133,6 +138,10 @@ def series(facts: dict) -> dict[str, dict[str, dict[str, float]]]:
         # Operating income not reported, or not since 2015 (Johnson & Johnson): work back up from net income instead.
         out["ebitda"] = combine(lambda *parts: sum(parts), "net_income", "income_tax", "interest", "d_and_a")
     out["operating_margin"] = combine(lambda o, r: o / r if r else None, "operating_income", "revenue")
+    # Profit before interest and tax, for companies that don't report operating income. It isn't the same thing: gains on
+    # investments count here (Alphabet's would be 62%, not 33%), so it always goes by its own name.
+    out["ebit"] = combine(lambda *parts: sum(parts), "net_income", "income_tax", "interest")
+    out["ebit_margin"] = combine(lambda n, r: n / r if r else None, "ebit", "revenue")
     out["net_margin"] = combine(lambda n, r: n / r if r else None, "net_income", "revenue")
 
     # Cash and debt at each period end: balance-sheet figures, the same in the quarterly and TTM views.
@@ -180,6 +189,7 @@ def summary(price: float, shares: float | None, ttm: dict, cash: float | None, d
         "fcf_after_sbc_yield": div(fcf - sbc, mcap) if fcf is not None and sbc is not None else None,
         "sbc_share_of_fcf": div(sbc, fcf) if (fcf or 0) > 0 else None,
         "operating_margin": div(ttm.get("operating_income"), ttm.get("revenue")),
+        "ebit_margin": div(ttm.get("ebit"), ttm.get("revenue")) if ttm.get("operating_income") is None else None,
         "net_margin": div(ttm.get("net_income"), ttm.get("revenue")),
         "revenue_growth": growth.get("revenue"),
         "earnings_growth": growth.get("net_income"),
@@ -230,7 +240,7 @@ def analyse_stock(name: str, facts: dict, price: float, closes: dict[str, float]
     growth = {m: _yoy(s[m]["quarterly"]) if s[m]["quarterly"] and _days(max(s[m]["quarterly"]), newest) <= 20 else None for m in ("revenue", "net_income")}
     ratios = summary(price, shares, latest_ttm, cash, debt, equity, growth)
     if on and holds_customers_money(_on(gaap, on)):
-        ratios["net_cash"] = ratios["ev_ebitda"] = None
+        ratios["net_cash"] = ratios["ev_ebitda"] = ratios["ebit_margin"] = None  # interest is a bank's cost of doing business
     return {"name": name, "price": price, "shares": shares, "shares_note": note, "balance_date": on,
             "summary": ratios,
             "series": s, "closes": closes}

@@ -30,11 +30,15 @@ DECLINED = re.compile(r"(doesn't|does not|do not|isn't|is not|not) (cover|mentio
 
 
 def matches_figure(text: str, truth: float, tolerance: float = 0.005) -> bool:
-    """True if the text states the figure, in any common unit. A bare number is also tried as millions or
+    """True if the text states the figure, in any common unit, or rounded to at least two digits ("$1.3 billion" for
+    1,332 million, as filings themselves write it). A bare number is also tried as millions or
     thousands, the units 10-K tables use. Signs are ignored: filings write outflows as (1,234)."""
     for digits, unit in NUMBER.findall(text):
         n = float(digits.replace(",", ""))
         candidates = [n * SCALE[unit.lower()]] if unit else [n, n * 1e6, n * 1e3]
+        decimals = len(digits.partition(".")[2])
+        if unit and decimals and n >= 1 and round(abs(truth) / SCALE[unit.lower()], decimals) == n:
+            return True
         if any(abs(c - abs(truth)) <= tolerance * abs(truth) for c in candidates):
             return True
     return False

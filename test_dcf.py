@@ -1480,6 +1480,25 @@ def test_ebitda_is_built_from_net_income_when_operating_income_isnt_reported():
     assert series(facts)["ebitda"]["annual"] == {"2025-12-31": 85}  # J&J last reported operating income in 2015
 
 
+def test_ebit_margin_stands_in_under_its_own_name_only_without_operating_income():
+    from stock import analyse_stock
+    y = ("2025-01-01", "2025-12-31")
+    base = dict(Revenues=[(*y, 260, "10-K")], NetIncomeLoss=[(*y, 50, "10-K")], IncomeTaxExpenseBenefit=[(*y, 10, "10-K")],
+                InterestExpense=[(*y, 5, "10-K")])
+    margins = lambda **more: [analyse_stock("Co", _company_facts(**base, **more), 10.0, {})["summary"][k] for k in ("operating_margin", "ebit_margin")]
+    assert margins() == [None, 0.25]
+    assert margins(OperatingIncomeLoss=[(*y, 52, "10-K")]) == [0.2, None]
+
+
+def test_amds_depreciation_and_amortization_is_the_sum_of_its_two_lines():
+    from stock import series
+    y = ("2025-01-01", "2025-12-31")
+    two = dict(NetIncomeLoss=[(*y, 50, "10-K")], OtherDepreciationAndAmortization=[(*y, 7, "10-K")], AmortizationOfIntangibleAssets=[(*y, 23, "10-K")])
+    assert series(_company_facts(**two))["d_and_a"]["annual"] == {"2025-12-31": 30}
+    total = series(_company_facts(**two, DepreciationDepletionAndAmortization=[(*y, 40, "10-K")]))
+    assert total["d_and_a"]["annual"] == {"2025-12-31": 40}  # a filed total wins
+
+
 def test_a_trailing_year_follows_a_company_that_renames_its_revenue():
     from stock import series
     s = series(_company_facts(  # Cummins
@@ -1958,3 +1977,46 @@ def test_api_insiders_reports_errors_readably():
     def down(t):
         raise requests.ConnectionError("down")
     assert server.handle_insiders("ticker=other", down)[0] == 502
+
+
+def test_a_year_the_filing_lacks_is_flagged_to_the_model_beside_the_question():
+    import json
+    from types import SimpleNamespace as NS
+    import filing
+    f = {"name": "Test", "filed": "2026-10-30", "url": "u", "text": "| 2026 | 2025 | 2024 |\nTotal net sales | 478,834 | 416,161 | 391,035"}
+    assert "don't include 2014" in filing.year_hint("Revenue in fiscal year 2014?", f)
+    assert filing.year_hint("Revenue in fiscal year 2023?", f) == ""  # recent: too costly to be wrong about
+    unread = {**f, "text": "Fiscal 2026 net sales | 478,834"}
+    assert filing.year_hint("Revenue in 2026?", unread) == "" and "2014" in filing.year_hint("Revenue in 2014?", unread)
+    assert filing.year_hint("Revenue in fiscal year 2025?", f) == filing.year_hint("Revenue?", f) == ""
+    sent = {}
+    def generate(**kw):
+        sent.update(kw)
+        return NS(text=json.dumps({"parts": []}), usage_metadata=NS(prompt_token_count=1, cached_content_token_count=0))
+    filing._ask_gemini(f, "Revenue in fiscal year 2014?", NS(models=NS(generate_content=generate)))
+    assert "don't include 2014" in sent["config"]["system_instruction"]
+
+
+def test_a_figure_rounded_the_way_filings_round_counts_as_right():
+    from eval_quotes import matches_figure
+    assert matches_figure("The allowance was $1.3 billion.", 1332e6)
+    assert not matches_figure("The allowance was $1.4 billion.", 1332e6)
+    assert not matches_figure("It spent $85.8 billion.", 86390e6)  # the programme's total, not the cash spent
+
+
+def test_grader_accepts_nothing_spent_for_zero():
+    from eval_hard import grade
+    assert grade("figure", "The company did not spend any cash repurchasing its own shares.", [0])
+    assert grade("figure", "It spent $0 on repurchases.", [0])
+    assert not grade("figure", "The filing doesn't cover repurchases, so no cash figure can be given.", [0])
+    assert not grade("figure", "It spent $599 million on repurchases.", [0])
+    assert not grade("figure", "The company did not spend any cash repurchasing its own shares.", [599e6])
+
+
+def test_grader_accepts_net_income_with_other_owners_share():
+    from eval_hard import grade, truths
+    a = lambda *v: [(f"{y - 1}-01-01", f"{y - 1}-12-31", x, "10-K") for y, x in zip((2024, 2025, 2026), v)]
+    truth = truths(_company_facts(Revenues=a(900, 1000, 1100), NetIncomeLoss=a(90, 100, 120), ProfitLoss=a(95, 106, 129)), "2026-02-01")
+    assert truth["net_income"] == [120, 129] and truth["then_prior"] == [100, 106] and truth["older_income"] == [90, 95]
+    assert len(truth["then_change"]) == 2 and grade("percent", "It rose 20.0%.", truth["then_change"])
+    assert not grade("percent", "It rose 29.0%.", truth["then_change"])  # one measure's year against the other's

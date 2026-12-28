@@ -78,7 +78,8 @@ def provider() -> str:
 
 # Added only to follow-ups, so a first question is asked exactly as the evals measured it.
 FOLLOW_UP = (" The question may refer to earlier ones in this conversation. Earlier answers may contain mistakes: look "
-             "every figure up in the filing again, and quote only the filing, never an earlier answer.")
+             "every figure up in the filing again, and quote only the filing, never an earlier answer. If an earlier answer's "
+             "figure is wrong, say so, then answer the question using the filing's figure.")
 
 
 YEAR = re.compile(r"(?<![\d$,.])(?:FY ?)?((?:19|20)\d\d)(?![\d%]|[,.]\d)")
@@ -94,10 +95,28 @@ def table_years(text: str, filed: str) -> set[str]:
         found = {y for c in cells for y in YEAR.findall(c)}
         if len(found) > 1 and all(len(c) < 40 for c in cells):
             years |= found
+    recent = {str(int(filed[:4]) - n) for n in range(4)}
+    if len(years & recent) < 2:  # headings this can't read (Performance Food Group, SLB): assume the recent years are there
+        years |= recent
     first = int(filed[:4])
     while str(first - 1) in years:
         first -= 1
     return {y for y in years if int(y) >= first}
+
+
+def missing_years(question: str, filing: dict) -> list[str]:
+    return sorted(set(YEAR.findall(question)) - table_years(filing["text"], filing["filed"]))
+
+
+def year_hint(question: str, filing: dict) -> str:
+    """Sent beside a question naming a year the filing has no column for: told only to decline, models still give
+    another year's figure."""
+    # A wrong hint would make the model refuse a fair question, so the last three years are never called missing: TJX
+    # calls its year to February 2024 "fiscal 2024" in some tables and 2023 elsewhere.
+    past = int(filing["filed"][:4])
+    years = " or ".join(y for y in missing_years(question, filing) if not past - 3 <= int(y) < past)
+    return years and (f" Note: this filing's yearly figures don't include {years}. Unless a passage names {years} itself, "
+                      f"say the filing doesn't cover {years}, and don't give another year's figure instead.")
 
 
 def year_note(question: str, parts: list[dict], filing: dict) -> str | None:
@@ -106,7 +125,7 @@ def year_note(question: str, parts: list[dict], filing: dict) -> str | None:
     if not FIGURE.search(" ".join(p["text"] for p in parts)):
         return None
     quoted = " ".join(q for p in parts for q in p["quotes"])
-    missing = sorted(set(YEAR.findall(question)) - table_years(filing["text"], filing["filed"]) - set(YEAR.findall(quoted)))
+    missing = [y for y in missing_years(question, filing) if y not in YEAR.findall(quoted)]
     if not missing:
         return None
     return (f"This 10-K's yearly figures don't include {' or '.join(missing)}, and no quote mentions "
@@ -128,8 +147,9 @@ def _ask_claude(filing: dict, question: str, client=None, history: list[dict] = 
     client = client or anthropic.Anthropic()
     turns = [turn for h in history for turn in (("user", h["q"]), ("assistant", h["a"]))] + [("user", question)]
     messages = [{"role": role, "content": [{"type": "text", "text": text}]} for role, text in turns]
-    if history:  # beside the question, not in the system prompt, where it would change the cached part
-        messages[-1]["content"].append({"type": "text", "text": FOLLOW_UP.strip()})
+    beside = (FOLLOW_UP if history else "") + year_hint(question, filing)
+    if beside:  # not in the system prompt, where it would change the cached part
+        messages[-1]["content"].append({"type": "text", "text": beside.strip()})
     messages[0]["content"].insert(0, {
         "type": "document",
         "source": {"type": "text", "media_type": "text/plain", "data": filing["text"]},
@@ -190,7 +210,7 @@ def _ask_gemini(filing: dict, question: str, client=None, history: list[dict] = 
     response = client.models.generate_content(
         model=GEMINI_MODEL,
         contents=contents,
-        config={"system_instruction": SYSTEM + (FOLLOW_UP if history else "") + " Split the answer into short pieces. For each piece, copy the "
+        config={"system_instruction": SYSTEM + (FOLLOW_UP if history else "") + year_hint(question, filing) + " Split the answer into short pieces. For each piece, copy the "
                 "sentences or table rows from the filing that support it, word for word, into its quotes.",
                 "response_mime_type": "application/json", "response_json_schema": GEMINI_SCHEMA},
     )

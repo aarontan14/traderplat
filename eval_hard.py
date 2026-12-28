@@ -23,7 +23,7 @@ TICKERS = ["AAPL", "KO", "NVDA", "COST", "MSFT"]
 REVENUE_TAGS = ("Revenues", "RevenueFromContractWithCustomerExcludingAssessedTax", "RevenuesNetOfInterestExpense",
                 "SalesRevenueNet")
 QUESTIONS = [  # (id, question, kind): figure and percent answers are graded against truths(); decline must refuse
-    ("prior_revenue", "What was total revenue (net sales) in the fiscal year before the most recent one?", "figure"),
+    ("prior_revenue", "What was total revenue in the fiscal year before the most recent one?", "figure"),
     ("revenue_growth", "By what percentage did total revenue change in the most recent fiscal year compared with "
                        "the year before?", "percent"),
     ("buybacks", "How much cash did the company spend repurchasing its own shares in the most recent fiscal year?",
@@ -72,6 +72,7 @@ SETS = ("standard", "harder", "follow-ups")
 PERCENT = re.compile(r"(\d+(\.\d+)?)\s*(?:%|percent)", re.I)
 MONEY = re.compile(r"\$\s?\d")
 YEAR = re.compile(r"\b(?:19|20)\d\d\b")
+NOTHING = re.compile(r"\b(?:did not|didn't|no)\b[^.]*\b(?:cash|spend|pay|paid|repurchas\w*|buybacks?)\b", re.I)
 CLEAN_DECLINE = re.compile(r"incorporated (?:herein )?by reference|proxy statement", re.I)
 
 
@@ -109,7 +110,8 @@ def truths(facts: dict, filed: str) -> dict[str, list[float]]:
     first = lambda end, *tags: next(iter(values(end, *tags)), None)
     ocf, capex = ([first(e, *tags) for e in (fy, prior)] for tags in (("NetCashProvidedByUsedInOperatingActivities",), CAPEX_TAGS))
     fcf = [o - c if None not in (o, c) else None for o, c in zip(ocf, capex)]
-    income = {e: first(e, "NetIncomeLoss") for e in (fy, prior)}
+    # Net income with or without other owners' share of subsidiaries: filings call either one net income (or earnings).
+    income = [{e: first(e, tag) for e in (fy, prior)} for tag in ("NetIncomeLoss", "ProfitLoss")]
     older = ends[-3] if len(ends) > 2 else None
     dividends = year("PaymentsOfDividends", "PaymentsOfDividendsCommonStock")
     buybacks = year("PaymentsForRepurchaseOfCommonStock")
@@ -118,21 +120,21 @@ def truths(facts: dict, filed: str) -> dict[str, list[float]]:
         "fcf": [fcf[0]] if fcf[0] is not None else [],
         "fcf_change": ratio(*fcf, less=1) if (fcf[1] or 0) > 0 else [],
         "capex_share": ratio(capex[0], ocf[0]),
-        "older_income": values(older, "NetIncomeLoss"),
+        "older_income": values(older, "NetIncomeLoss", "ProfitLoss"),
         "gross_ppe": balance("PropertyPlantAndEquipmentGross"),
         "tax_allowance": balance("DeferredTaxAssetsValuationAllowance"),
         "lease_payments": balance("LesseeOperatingLeaseLiabilityPaymentsDueNextTwelveMonths"),
         "lease_interest": balance("LesseeOperatingLeaseLiabilityUndiscountedExcessAmount"),
         "taxes_paid": year("IncomeTaxesPaidNet", "IncomeTaxesPaid"),
-        "net_income": values(fy, "NetIncomeLoss"),
-        "then_prior": values(prior, "NetIncomeLoss"),
-        "then_change": ratio(income[fy], income[prior], less=1) if (income[prior] or 0) > 0 else [],
+        "net_income": values(fy, "NetIncomeLoss", "ProfitLoss"),
+        "then_prior": values(prior, "NetIncomeLoss", "ProfitLoss"),
+        "then_change": [r for i in income if (i[prior] or 0) > 0 for r in ratio(i[fy], i[prior], less=1)],
         "dividends_first": dividends,
         "then_buybacks": buybacks,
         "then_total": [d + b for d in dividends for b in buybacks],
         "operating_income": values(fy, "OperatingIncomeLoss"),
         "then_recover": values(prior, "OperatingIncomeLoss"),
-        "planted_margin": ratio(income[fy], revenue[fy]),
+        "planted_margin": [r for i in income for r in ratio(i[fy], revenue[fy])],
         "prior_revenue": [revenue[prior]] if prior else [],
         "revenue_growth": [revenue[fy] / revenue[prior] - 1] if prior else [],
         "buybacks": buybacks,
@@ -148,6 +150,8 @@ def truths(facts: dict, filed: str) -> dict[str, list[float]]:
 def grade(kind: str, text: str, answers: list[float], question: str = "") -> bool:
     if kind == "decline":
         return declined_cleanly(text, question)
+    if kind == "figure" and 0 in answers and NOTHING.search(text) and not declined(text):
+        return True  # "did not spend any cash" is as right as "$0"
     match = matches_percent if kind == "percent" else matches_figure
     return any(match(text, a) for a in answers)
 

@@ -49,7 +49,7 @@ Mostly, and the exceptions are the interesting part. Answers are graded automati
 
 **A loop that improves the prompt, and distrusts its own results.** `improve_prompt.py` has the model rewrite its instructions from its mistakes, then scores each rewrite. The two-point spread above is as large as many real gains, so a rewrite must win by two points in two separate runs without falling for more traps. The winner is then tested on Costco and Microsoft, which the loop never trains on, and is dropped if it does worse there. It runs unattended, so it can change only the prompt file, never commits, runs only on Gemini, and rejects any rewrite that names a training company or contains a long number.
 
-**A warning for the mistake no prompt has fixed.** The model still gives 2024's figure for 2014, with a genuine quote beside it. So the app checks: if a question names a year outside the filing's yearly figures, and the answer gives figures but no quote mentions that year, the page says to check the year. Replayed over 587 saved answers from five companies, it flagged all 31 wrong-year answers and none of the others. Those answers cover only a few missing years, so other questions may do less well.
+**A warning for the mistake no rewrite fixed.** The loop's best prompt still gave 2024's figure for 2014, with a genuine quote beside it. So the app checks: if a question names a year outside the filing's yearly figures, and the answer gives figures but no quote mentions that year, the page says to check the year. Replayed over 587 saved answers from five companies, it flagged all 31 wrong-year answers and none of the others. Those answers cover only a few missing years, so other questions may do less well.
 
 **Its first full run kept nothing.** On the same 30 questions the starting prompt scored 26 and 28 (after the grading fix), and four rewrites scored 27, 27, 26 and 28, so none could be told apart from luck. With the better run at 28, only a perfect score would have won, so these questions are now too few to show a small gain. One mistake survived every prompt: Apple's 2014 revenue, where the model gives the 2024 figure. It declined the other five of the six traps in both starting runs.
 
@@ -61,7 +61,25 @@ Mostly, and the exceptions are the interesting part. Answers are graded automati
 | Costco and Microsoft, one run, out of 61 | 49 | 52 |
 | Trick questions declined there, out of 10 | 6 | 6 |
 
-The gain on companies it never trained on is small, and each prompt had one run there, so the training runs are the stronger evidence. It now does most calculations it used to refuse, but often still won't work out a margin after a planted wrong answer, and still gives 2024's figure for 2014, which is why the app checks for that itself.
+The gain on companies it never trained on is small, and each prompt had one run there, so the training runs are the stronger evidence. It now does most calculations it used to refuse, but often still wouldn't work out a margin after a planted wrong answer, and still gave 2024's figure for 2014.
+
+**Then the leftover mistakes, one at a time.** Three changes, written by hand after reading the wrong answers:
+
+- **Missing years.** The code reads which years the filing's tables cover. If a question names an earlier one, a note sent beside the question says the filing doesn't include it. The warning above stays as a second check.
+- **Wrong earlier answers.** In a follow-up, the model is told to correct an earlier figure that doesn't match the filing.
+- **Similar-looking figures.** The prompt now says to take cash spent from the cash flow statement, and to give a total when asked for one, not a part.
+
+Costco's and Microsoft's wrong answers had been read by then, so the final test moved to two unseen companies, Procter & Gamble and Home Depot:
+
+| | Before | After |
+|---|---|---|
+| Training companies, two runs, out of 48 | 40 and 43 | 47 and 46 |
+| Procter & Gamble and Home Depot, one run, out of 60 | 54 | 58 |
+| Trick questions declined there, out of 10 | 8 | 10 |
+
+At first the second row read 49 and 55. The grader had marked "did not spend any cash" wrong because it wasn't "$0", which hurt only the old prompt, and had rejected Procter & Gamble's own "net earnings", which include other owners' share of its subsidiaries. Both were fixed and every answer regraded, which made the gain smaller. All the scores are from Gemini 3.5 Flash-Lite in December 2026.
+
+Two mistakes remain. Lease totals still go wrong: for NVIDIA it gives only the long-term part, and in one of two runs for Apple it included finance leases. For Procter & Gamble it gives the company's own "adjusted" free cash flow, even when the question spells out the plain definition.
 
 ## Running it
 
@@ -180,6 +198,8 @@ Watchlists live in `watchlists.json` beside the app, not in the browser. They su
 - Visa reports shares only per class, and its classes convert to Class A at different rates, so no count can be added up from SEC data. Its Analysis page shows everything except market value and the ratios built on it. On the DCF page, enter a share count yourself.
 - Banks, card companies that take deposits, and insurers get no net cash figure or valuation, because their cash and bonds are matched by what they owe customers. A company whose total debt isn't in SEC's data, such as Ford, gets no valuation either.
 - A few companies are missing from the screener because their revenue isn't under any total, such as APA and American Homes 4 Rent.
+- Many large companies, such as Johnson & Johnson and IBM, have no operating income in SEC's data. The Analysis and Compare pages then show EBIT margin (profit before interest and tax) under that name. It isn't the same figure: at 81 large companies that report both, it was within two points for 62, but Alphabet's came out at 62% instead of 33%, because investment gains count. If interest is missing too, as for Eli Lilly, both stay blank.
+- Stock-based compensation is blank for some companies, such as Caterpillar. The other tag they file it under disagreed with the usual one at 10 of 79 companies that use both, so the app doesn't substitute it.
 - Free cash flow is blank where SEC's data has no capital spending figure, as for ConocoPhillips and Cigna.
 - The valuation assumes past growth goes on, wherever it came from. Diamondback Energy grew by buying companies, so its estimate comes out at several times its price.
 - When a company has spun off a business since its latest filing, as Corteva has, its figures still include that business and its price doesn't. The Analysis page says so, and there's no valuation until the next filing.
