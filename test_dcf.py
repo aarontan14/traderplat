@@ -2002,3 +2002,21 @@ def test_a_figure_rounded_the_way_filings_round_counts_as_right():
     assert matches_figure("The allowance was $1.3 billion.", 1332e6)
     assert not matches_figure("The allowance was $1.4 billion.", 1332e6)
     assert not matches_figure("It spent $85.8 billion.", 86390e6)  # the programme's total, not the cash spent
+
+
+def test_grader_accepts_nothing_spent_for_zero():
+    from eval_hard import grade
+    assert grade("figure", "The company did not spend any cash repurchasing its own shares.", [0])
+    assert grade("figure", "It spent $0 on repurchases.", [0])
+    assert not grade("figure", "The filing doesn't cover repurchases, so no cash figure can be given.", [0])
+    assert not grade("figure", "It spent $599 million on repurchases.", [0])
+    assert not grade("figure", "The company did not spend any cash repurchasing its own shares.", [599e6])
+
+
+def test_grader_accepts_net_income_with_other_owners_share():
+    from eval_hard import grade, truths
+    a = lambda *v: [(f"{y - 1}-01-01", f"{y - 1}-12-31", x, "10-K") for y, x in zip((2024, 2025, 2026), v)]
+    truth = truths(_company_facts(Revenues=a(900, 1000, 1100), NetIncomeLoss=a(90, 100, 120), ProfitLoss=a(95, 106, 129)), "2026-02-01")
+    assert truth["net_income"] == [120, 129] and truth["then_prior"] == [100, 106] and truth["older_income"] == [90, 95]
+    assert len(truth["then_change"]) == 2 and grade("percent", "It rose 20.0%.", truth["then_change"])
+    assert not grade("percent", "It rose 29.0%.", truth["then_change"])  # one measure's year against the other's
