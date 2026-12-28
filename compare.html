@@ -80,7 +80,7 @@
       <div class="meta" id="chart-note"></div>
     </div>
     <div class="card scroll"><table id="table"></table></div>
-    <p class="meta">Ratios use the last four reported quarters. Fiscal quarters end on different dates, so check the row that says when. The DCF estimate leans cautious; open Valuation for its assumptions.</p>
+    <p class="meta">Ratios use the last four reported quarters. Fiscal quarters end on different dates, so check the row that says when. EBIT marks profit before interest and tax, used where SEC data has no operating income; it includes one-off gains and losses on investments. The DCF estimate leans cautious; open Valuation for its assumptions.</p>
   </div>
 </main>
 <div class="tip" id="tip"></div>
@@ -108,7 +108,7 @@ const ROWS = [
   ["Growth, latest quarter on a year earlier"],
   ["Revenue", d => pct(d.summary.revenue_growth)], ["Earnings", d => pct(d.summary.earnings_growth)],
   ["Profitability"],
-  ["Operating margin", d => pct(d.summary.operating_margin)], ["Net margin", d => pct(d.summary.net_margin)],
+  ["Operating margin", d => d.summary.ebit_margin == null ? pct(d.summary.operating_margin) : pct(d.summary.ebit_margin) + " EBIT"], ["Net margin", d => pct(d.summary.net_margin)],
   ["Balance sheet and dividend"],
   ["Cash & investments", d => big(d.summary.cash)], ["Debt", d => big(d.summary.debt)], ["Net cash", d => big(d.summary.net_cash)],
   ["Dividend yield", d => pct(d.summary.dividend_yield)], ["Payout ratio", d => pct(d.summary.payout)],

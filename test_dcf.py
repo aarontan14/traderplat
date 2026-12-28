@@ -1480,6 +1480,25 @@ def test_ebitda_is_built_from_net_income_when_operating_income_isnt_reported():
     assert series(facts)["ebitda"]["annual"] == {"2025-12-31": 85}  # J&J last reported operating income in 2015
 
 
+def test_ebit_margin_stands_in_under_its_own_name_only_without_operating_income():
+    from stock import analyse_stock
+    y = ("2025-01-01", "2025-12-31")
+    base = dict(Revenues=[(*y, 260, "10-K")], NetIncomeLoss=[(*y, 50, "10-K")], IncomeTaxExpenseBenefit=[(*y, 10, "10-K")],
+                InterestExpense=[(*y, 5, "10-K")])
+    margins = lambda **more: [analyse_stock("Co", _company_facts(**base, **more), 10.0, {})["summary"][k] for k in ("operating_margin", "ebit_margin")]
+    assert margins() == [None, 0.25]
+    assert margins(OperatingIncomeLoss=[(*y, 52, "10-K")]) == [0.2, None]
+
+
+def test_amds_depreciation_and_amortization_is_the_sum_of_its_two_lines():
+    from stock import series
+    y = ("2025-01-01", "2025-12-31")
+    two = dict(NetIncomeLoss=[(*y, 50, "10-K")], OtherDepreciationAndAmortization=[(*y, 7, "10-K")], AmortizationOfIntangibleAssets=[(*y, 23, "10-K")])
+    assert series(_company_facts(**two))["d_and_a"]["annual"] == {"2025-12-31": 30}
+    total = series(_company_facts(**two, DepreciationDepletionAndAmortization=[(*y, 40, "10-K")]))
+    assert total["d_and_a"]["annual"] == {"2025-12-31": 40}  # a filed total wins
+
+
 def test_a_trailing_year_follows_a_company_that_renames_its_revenue():
     from stock import series
     s = series(_company_facts(  # Cummins

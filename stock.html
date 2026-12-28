@@ -189,7 +189,7 @@ const CHARTS = [
   ["Dividends per share", ["dps"], perShare], ["Stock-based compensation", ["sbc"], big],
   ["Buybacks", ["buybacks"], big], ["Dividends paid", ["dividends_paid"], big],
 ];
-const NAMES = { operating_margin: "Operating", net_margin: "Net", cash: "Cash", debt: "Debt" };
+const NAMES = { operating_margin: "Operating", ebit_margin: "EBIT", net_margin: "Net", cash: "Cash", debt: "Debt" };
 
 form.addEventListener("submit", e => { e.preventDefault(); load(); });
 document.querySelectorAll(".toggle button").forEach(b => b.addEventListener("click", () => {
@@ -286,7 +286,8 @@ function render() {
   $("company").textContent = `${data.name} at $${data.price.toFixed(2)}`;
   $("note").textContent = `Price ${data.price_note}. Ratios use the last four reported quarters` +
     (data.balance_date ? `; balance sheet at ${data.balance_date}.` : "; no cash and debt figures found.") +
-    (data.shares_note ? " " + data.shares_note : "");
+    (data.shares_note ? " " + data.shares_note : "") +
+    (s.ebit_margin == null ? "" : " SEC data has no operating income for this company, so EBIT margin (profit before interest and tax) stands in; it includes one-off gains and losses on investments.");
   const group = (title, rows) => `<dl><h2>${title}</h2>${rows.map(([k, v]) =>
     `<div><dt>${k}</dt><dd>${v}</dd></div>`).join("")}</dl>`;
   $("strip").innerHTML = [
@@ -294,7 +295,7 @@ function render() {
                         ["EV / EBITDA", times(s.ev_ebitda)], ["Price / book", times(s.pb)]]),
     group("Cash flow", [["FCF yield", pct(s.fcf_yield)], ["FCF yield after stock comp", pct(s.fcf_after_sbc_yield)],
                         ["Stock comp as share of FCF", pct(s.sbc_share_of_fcf)]]),
-    group("Margins & growth", [["Operating margin", pct(s.operating_margin)], ["Net margin", pct(s.net_margin)],
+    group("Margins & growth", [s.ebit_margin == null ? ["Operating margin", pct(s.operating_margin)] : ["EBIT margin", pct(s.ebit_margin)], ["Net margin", pct(s.net_margin)],
                                ["Revenue growth (quarter, YoY)", pct(s.revenue_growth)],
                                ["Earnings growth (quarter, YoY)", pct(s.earnings_growth)]]),
     group("Balance sheet", [["Cash & investments", big(s.cash)], ["Debt", big(s.debt)], ["Net cash", big(s.net_cash)]]),
@@ -312,7 +313,10 @@ addEventListener("resize", () => { if (data && cardWidth() && cardWidth() !== ch
 function drawAll() {
   $("grid").innerHTML = `<div class="card chart"><svg></svg></div>`;
   chartWidth = cardWidth();
-  $("grid").innerHTML = CHARTS.map(([title, keys, fmt, kind]) => {
+  const ebit = data.summary.ebit_margin != null, swap = {operating_income: "ebit", operating_margin: "ebit_margin"};
+  $("grid").innerHTML = CHARTS.map(([title, names, fmt, kind]) => {
+    const keys = names.map(k => ebit && swap[k] || k);
+    if (ebit && title === "Operating income") title = "EBIT";
     const series = keys.map(k => data.series[k]?.[period] || {});
     // Every chart covers revenue's periods. A figure a company stopped filing leaves a gap, not old bars beside new ones.
     const shared = Object.keys(data.series.revenue?.[period] || {}).sort(), own = series.flatMap(Object.keys);
