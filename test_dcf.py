@@ -1977,3 +1977,28 @@ def test_api_insiders_reports_errors_readably():
     def down(t):
         raise requests.ConnectionError("down")
     assert server.handle_insiders("ticker=other", down)[0] == 502
+
+
+def test_a_year_the_filing_lacks_is_flagged_to_the_model_beside_the_question():
+    import json
+    from types import SimpleNamespace as NS
+    import filing
+    f = {"name": "Test", "filed": "2026-10-30", "url": "u", "text": "| 2026 | 2025 | 2024 |\nTotal net sales | 478,834 | 416,161 | 391,035"}
+    assert "don't include 2014" in filing.year_hint("Revenue in fiscal year 2014?", f)
+    assert filing.year_hint("Revenue in fiscal year 2023?", f) == ""  # recent: too costly to be wrong about
+    unread = {**f, "text": "Fiscal 2026 net sales | 478,834"}
+    assert filing.year_hint("Revenue in 2026?", unread) == "" and "2014" in filing.year_hint("Revenue in 2014?", unread)
+    assert filing.year_hint("Revenue in fiscal year 2025?", f) == filing.year_hint("Revenue?", f) == ""
+    sent = {}
+    def generate(**kw):
+        sent.update(kw)
+        return NS(text=json.dumps({"parts": []}), usage_metadata=NS(prompt_token_count=1, cached_content_token_count=0))
+    filing._ask_gemini(f, "Revenue in fiscal year 2014?", NS(models=NS(generate_content=generate)))
+    assert "don't include 2014" in sent["config"]["system_instruction"]
+
+
+def test_a_figure_rounded_the_way_filings_round_counts_as_right():
+    from eval_quotes import matches_figure
+    assert matches_figure("The allowance was $1.3 billion.", 1332e6)
+    assert not matches_figure("The allowance was $1.4 billion.", 1332e6)
+    assert not matches_figure("It spent $85.8 billion.", 86390e6)  # the programme's total, not the cash spent

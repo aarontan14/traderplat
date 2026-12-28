@@ -23,7 +23,7 @@ TICKERS = ["AAPL", "KO", "NVDA", "COST", "MSFT"]
 REVENUE_TAGS = ("Revenues", "RevenueFromContractWithCustomerExcludingAssessedTax", "RevenuesNetOfInterestExpense",
                 "SalesRevenueNet")
 QUESTIONS = [  # (id, question, kind): figure and percent answers are graded against truths(); decline must refuse
-    ("prior_revenue", "What was total revenue (net sales) in the fiscal year before the most recent one?", "figure"),
+    ("prior_revenue", "What was total revenue in the fiscal year before the most recent one?", "figure"),
     ("revenue_growth", "By what percentage did total revenue change in the most recent fiscal year compared with "
                        "the year before?", "percent"),
     ("buybacks", "How much cash did the company spend repurchasing its own shares in the most recent fiscal year?",
