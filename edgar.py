@@ -1,19 +1,41 @@
 """Fetch a company's reported financials from SEC EDGAR and turn them into DCF inputs."""
 import math
 import os
+import sys
+import threading
+import time
 from datetime import date, timedelta
 
 import requests
 
 from dcf import Inputs
+from recent import Recent
 
 # SEC asks every client to identify itself; set SEC_USER_AGENT to "your-app your@email".
 HEADERS = {"User-Agent": os.environ.get("SEC_USER_AGENT", "dcf-prototype contact@example.com")}
 
 
+_pace = threading.Lock()
+_next_request = 0.0
+_tickers = Recent(1, 86400, stale=7 * 86400)
+
+
+def sec_get(url: str, timeout: float = 20) -> requests.Response:
+    """Every request to the SEC goes through here, at most eight a second: it blocks clients that make over ten, and
+    several people can be using the app at once."""
+    global _next_request
+    with _pace:
+        start = max(time.monotonic(), _next_request)
+        _next_request = start + 0.125
+    time.sleep(max(0.0, start - time.monotonic()))
+    r = requests.get(url, headers=HEADERS, timeout=timeout)
+    r.raise_for_status()
+    return r
+
+
 def _company(ticker: str) -> dict:
     ticker = ticker.upper().replace(".", "-")  # the SEC writes share classes with a dash: BRK.B is BRK-B
-    tickers = _get("https://www.sec.gov/files/company_tickers.json")
+    tickers = _tickers.fetch("all", lambda: _get("https://www.sec.gov/files/company_tickers.json"))
     match = next((c for c in tickers.values() if c["ticker"] == ticker), None)
     if match is None:
         raise SystemExit(f"Unknown ticker: {ticker}")
@@ -22,7 +44,23 @@ def _company(ticker: str) -> dict:
 
 def fetch_facts(ticker: str) -> tuple[str, dict]:
     match = _company(ticker)
-    return match["title"], _get(f"https://data.sec.gov/api/xbrl/companyfacts/CIK{match['cik_str']:010d}.json")["facts"]
+    try:
+        facts = _get(f"https://data.sec.gov/api/xbrl/companyfacts/CIK{match['cik_str']:010d}.json")["facts"]
+    except requests.HTTPError as e:
+        if e.response is not None and e.response.status_code == 404:  # a fund, or a company that has only just listed
+            raise SystemExit(f"{match['title']} has no financial data at the SEC.") from e
+        raise
+    return match["title"], slim(facts)
+
+
+def slim(facts: dict) -> dict:
+    """Only what the app reads. The rest is most of a large company's data, and a small server holds several companies."""
+    return {part: {tag: {"units": {unit: [{k: sys.intern(v) if isinstance(v, str) else v for k, v in f.items() if k in KEPT}
+                                          for f in rows] for unit, rows in x["units"].items()}}
+                   for tag, x in facts[part].items()} for part in ("us-gaap", "dei") if part in facts}
+
+
+KEPT = ("start", "end", "val", "form", "filed")
 
 
 def fetch_submissions(ticker: str) -> tuple[str, int, dict]:
@@ -32,9 +70,7 @@ def fetch_submissions(ticker: str) -> tuple[str, int, dict]:
 
 
 def _get(url: str) -> dict:
-    r = requests.get(url, headers=HEADERS, timeout=20)
-    r.raise_for_status()
-    return r.json()
+    return sec_get(url).json()
 
 
 def _annual(gaap: dict, tag: str, unit: str = "USD") -> dict[str, float]:

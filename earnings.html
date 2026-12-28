@@ -207,7 +207,7 @@ async function worker() {
   busy++;
   for (let t; (t = queue.shift()); ) {
     const d = await fetch("/api/earnings?ticker=" + encodeURIComponent(t)).then(r => r.json())
-      .catch(() => ({error: "Couldn't reach the local server."}));
+      .catch(() => ({error: "Couldn't reach the server."}));
     if (d.error) errors[t] = d.error; else data[t] = d;
     render();
   }
@@ -223,7 +223,7 @@ function show(kind, name) {
   const link = text => `<a href="/insights${edit}">${text}</a>`;
   hint.innerHTML = kind === "list" || kind === "lists"
     ? (tickersOf(current).length ? "" : "No stocks here yet. ") + link(kind === "list" ? "Edit this list" : "Edit your lists") + " on the Insights page."
-    : Object.keys(lists).length ? "" : `To follow your own stocks here, ${link("make a watchlist")} on the Insights page.`;
+    : Object.keys(lists).length || document.documentElement.dataset.role === "guest" ? "" : `To follow your own stocks here, ${link("make a watchlist")} on the Insights page.`;
   hint.hidden = !hint.innerHTML;
   want(tickersOf(current));
   render();
@@ -232,7 +232,7 @@ function show(kind, name) {
 Promise.all([
   fetch("/themes.json").then(r => r.json()),
   // If the lists can't be read, the themes still show, with the reason above the calendar.
-  fetch("/api/watchlists").then(r => r.json()).catch(() => ({error: "couldn't reach the local server."})),
+  fetch("/api/watchlists").then(r => r.json()).catch(() => ({error: "couldn't reach the server."})),
 ]).then(([t, l]) => {
   themes = t;
   lists = l.error ? {} : l;

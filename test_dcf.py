@@ -13,8 +13,9 @@ def no_ai_keys(monkeypatch):
 def offline_market_data(monkeypatch):
     """Tests never reach Yahoo or the Treasury: market data looks unavailable unless a test says otherwise."""
     import server
-    server._markets.clear()
-    server._wide.clear()
+    for cache in (server._cache, server._filings, server._submissions, server._quotes, server._screen_quotes, server._closes, server._candles,
+                  server._markets, server._wide):
+        cache.clear()
 
     def offline(*args):
         raise requests.ConnectionError("offline in tests")
@@ -250,7 +251,7 @@ def test_api_returns_scenarios_and_readable_errors():
     assert status == 200 and [s["label"] for s in body["scenarios"]] == ["Bear", "Base", "Bull"]
     assert body["scenarios"][1]["discount"] == 0.09  # blank field falls back to the default
 
-    assert handle_query("price=50", fake_fetch) == (400, {"error": "Enter a ticker."})
+    assert handle_query("price=50", fake_fetch) == (400, {"error": "Enter a ticker, such as AAPL."})
     status, body = handle_query("ticker=tst&price=50&discount=0.02", fake_fetch)  # discount below terminal
     assert status == 400 and "discount" in body["error"]
 
@@ -2020,3 +2021,260 @@ def test_grader_accepts_net_income_with_other_owners_share():
     assert truth["net_income"] == [120, 129] and truth["then_prior"] == [100, 106] and truth["older_income"] == [90, 95]
     assert len(truth["then_change"]) == 2 and grade("percent", "It rose 20.0%.", truth["then_change"])
     assert not grade("percent", "It rose 29.0%.", truth["then_change"])  # one measure's year against the other's
+
+
+def test_recent_forgets_old_and_excess_entries(monkeypatch):
+    import recent
+    clock = [0.0]
+    monkeypatch.setattr(recent.time, "monotonic", lambda: clock[0])
+    c = recent.Recent(2, 10, stale=100)
+    c["a"], c["b"] = 1, 2
+    assert c["a"] == 1  # used, so "b" is now the oldest
+    c["c"] = 3
+    assert "b" not in c and list(c) == ["a", "c"]
+    clock[0] = 11
+    assert "a" not in c and c.get("a") is None
+
+    def down():
+        raise requests.ConnectionError
+    assert c.fetch("a", down) == 1  # better an old value than none while the source is down
+    clock[0] = 101
+    with pytest.raises(requests.ConnectionError):
+        c.fetch("a", down)
+    assert c.fetch("a", lambda: 5) == 5 and c["a"] == 5
+
+
+def test_recent_fetches_once_for_requests_at_the_same_time():
+    import time
+    from concurrent.futures import ThreadPoolExecutor
+    from recent import Recent
+    c, calls = Recent(5, 60), []
+
+    def slow():
+        calls.append(1)
+        time.sleep(0.05)
+        return "x"
+    with ThreadPoolExecutor(8) as pool:
+        assert set(pool.map(lambda _: c.fetch("k", slow), range(8))) == {"x"}
+    assert len(calls) == 1
+
+
+KEY = "k" * 32
+
+
+def test_the_server_refuses_to_open_up_without_a_proper_key():
+    from access import problem
+    assert problem("127.0.0.1", "") is None and problem("0.0.0.0", KEY) is None
+    assert "ACCESS_KEY" in problem("0.0.0.0", "") and "ACCESS_KEY" in problem("0.0.0.0", "  ")
+    assert "too short" in problem("0.0.0.0", "secret") and "too short" in problem("127.0.0.1", "secret")
+
+
+def test_keys_links_and_cookies_give_the_right_role(tmp_path):
+    from access import Access
+    a = Access(KEY, tmp_path / "share.json")
+    old = a.guest_code()
+    assert a.enter(KEY) == "owner" and a.enter(old) == "guest"
+    assert all(a.enter(x) is None for x in ("", "x", None, 5, ["k"], "\u00e9", KEY[:-1]))
+    guest, owner = (f"access={a.cookie_value(r)}" for r in ("guest", "owner"))
+    assert a.role(guest) == "guest" and a.role(owner) == "owner" and a.role("other=1; " + guest) == "guest"
+    forged = guest.replace("guest", "owner")
+    assert all(a.role(x) is None for x in (None, "", "access=owner", "access=", "access=\u00e9", "]]][;=", forged))
+    new = a.replace_link()
+    assert new != old and a.enter(old) is None and a.role(guest) is None and a.role(owner) == "owner"
+    assert Access(KEY, tmp_path / "share.json").guest_code() == new  # survives a restart
+    assert Access("j" * 32, tmp_path / "share.json").role(owner) is None  # a new key shuts everyone out
+    (tmp_path / "share.json").write_text("{")
+    assert Access(KEY, tmp_path / "share.json").guest_code() not in (old, new)  # never back to a replaced link
+
+
+def test_no_key_means_no_lock():
+    from access import Access
+    a = Access("")
+    assert a.role(None) == "owner" and a.enter("") is None
+
+
+def test_ai_limit_counts_guests_within_the_total_and_starts_again_each_day():
+    from access import DailyLimit
+    day = [1]
+    limit = DailyLimit(3, 1, lambda: day[0])
+    limit.spend("guest")
+    with pytest.raises(SystemExit, match="for guests"):
+        limit.spend("guest")
+    limit.spend("owner"); limit.spend("owner")
+    with pytest.raises(SystemExit, match="used up"):
+        limit.spend("owner")
+    day[0] = 2
+    limit.spend("guest")
+
+
+@pytest.fixture
+def online(monkeypatch, tmp_path):
+    """The server as it runs on the internet. Calls it as (method, path, who, json) -> response."""
+    import threading
+    import server
+    monkeypatch.setattr(server, "ACCESS", server.Access(KEY, tmp_path / "share.json"))
+    monkeypatch.setattr(server, "AI_LIMIT", server.DailyLimit(5, 1))
+    monkeypatch.setattr(server, "GUEST_REQUESTS", server.PerMinute(600))
+    httpd = server.Server(("127.0.0.1", 0), server.Handler)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    session = requests.Session()
+    session.trust_env = False
+
+    def call(method, path, who=None, **kw):
+        cookies = {"access": server.ACCESS.cookie_value(who)} if who else {}
+        return session.request(method, f"http://127.0.0.1:{httpd.server_port}{path}", cookies=cookies, timeout=5, allow_redirects=False, **kw)
+    yield call
+    httpd.shutdown()
+    httpd.server_close()
+
+
+def test_strangers_get_nothing_but_the_entrance(online):
+    import server
+    for path in [*server.PAGES, *server.READS, "/themes.json", "/share", "/static/lightweight-charts.js", "/server.py", "/watchlists.json"]:
+        r = online("GET", path)
+        assert r.status_code == 401 and "data-ticker" not in r.text, path
+    for path in ("/api/ask", "/api/share", "/api/watchlists"):
+        assert online("POST", path, json={}).status_code == 401, path
+    assert online("GET", "/healthz").text == "ok" and online("HEAD", "/healthz").status_code == 200
+    assert online("GET", "/open").status_code == 200 and "Disallow: /" in online("GET", "/robots.txt").text
+
+
+def test_a_link_lets_a_guest_in_to_look_but_not_change(online, monkeypatch):
+    import server
+    monkeypatch.setattr(server, "handle_watchlists", lambda: (200, {"Mine": ["AAPL"]}))
+    monkeypatch.setattr(server, "handle_save_watchlists", lambda *a: (200, {"saved": True}))
+    assert online("POST", "/api/open", json={"code": "wrong"}).status_code == 401
+    assert online("POST", "/api/open", json=["x"]).status_code == 401
+    r = online("POST", "/api/open", json={"code": server.ACCESS.guest_code()}, headers={"X-Forwarded-Proto": "https"})
+    cookie = r.headers["Set-Cookie"]
+    assert r.status_code == 200 and "HttpOnly" in cookie and "Secure" in cookie and "SameSite=Lax" in cookie
+    assert "Secure" not in online("POST", "/api/open", json={"code": KEY}).headers["Set-Cookie"]
+    assert 'data-role="guest"' in online("GET", "/insights", "guest").text and "/share" not in online("GET", "/insights", "guest").text
+    assert "/share" in online("GET", "/insights", "owner").text
+    assert online("GET", "/api/watchlists", "guest").json() == {} and online("GET", "/api/watchlists", "owner").json() == {"Mine": ["AAPL"]}
+    assert online("POST", "/api/watchlists", "guest", json={}).status_code == 403
+    assert online("POST", "/api/share", "guest", json={"replace": True}).status_code == 403 and online("GET", "/share", "guest").status_code == 404
+    assert online("POST", "/api/watchlists", "owner", json={}).json() == {"saved": True}
+    code = online("POST", "/api/share", "owner", json={}).json()["code"]
+    assert code == server.ACCESS.guest_code() != online("POST", "/api/share", "owner", json={"replace": True}).json()["code"]
+    assert online("POST", "/api/share", "owner", data="{}").status_code == 415
+
+
+def test_guests_ai_questions_are_limited(online, monkeypatch):
+    import server
+    monkeypatch.setattr(server, "ask", lambda f, q, history=(): {"parts": []})
+    server._filings["TST"] = {"name": "Test Co", "filed": "2026-11-03", "url": "u", "text": "t"}
+    question = {"ticker": "TST", "q": "Revenue?"}
+    assert online("POST", "/api/ask", "guest", json=question).status_code == 200
+    r = online("POST", "/api/ask", "guest", json=question)
+    assert r.status_code == 400 and "limit for guests" in r.json()["error"]
+    assert online("POST", "/api/ask", "owner", json=question).status_code == 200
+
+
+def test_guests_requests_are_limited(online, monkeypatch):
+    import server
+    monkeypatch.setattr(server, "GUEST_REQUESTS", server.PerMinute(0))
+    assert online("GET", "/api/screen", "guest").status_code == 429
+    assert online("GET", "/insights", "guest").status_code == 200
+
+
+def test_faults_and_odd_numbers_still_give_the_page_json(online, monkeypatch):
+    import server
+
+    def broken(q, role):
+        raise KeyError("surprise")
+    monkeypatch.setitem(server.READS, "/api/stock", broken)
+    monkeypatch.setitem(server.READS, "/api/dcf", lambda q, role: (200, {"a": [float("nan"), 1.5], "b": float("inf"), "long": "x" * 2000}))
+    r = online("GET", "/api/stock?ticker=X", "owner")
+    assert r.status_code == 500 and "Something went wrong" in r.json()["error"]
+    r = online("GET", "/api/dcf", "owner")
+    assert r.json()["a"] == [None, 1.5] and r.json()["b"] is None and r.headers["Content-Encoding"] == "gzip"
+    assert "frame-ancestors 'none'" in r.headers["Content-Security-Policy"]
+    assert online("POST", "/api/ask", "owner", data=b"x" * 70_000).status_code == 413
+
+
+@pytest.mark.parametrize("ticker", ["../x", "A/B", "A?x=1", "<b>", "%00", "TOOLONGTICKER", "\u00e9"])
+def test_what_cannot_be_a_ticker_never_reaches_an_address(ticker):
+    from urllib.parse import quote
+    import server
+
+    def fail(*a):
+        raise AssertionError("asked for it")
+    q = "ticker=" + quote(ticker)
+    assert server.handle_stock(q, fail, fail, fail)[0] == server.handle_query(q, fail, fail)[0] == server.handle_candles(q, fail)[0] == 400
+    assert server.handle_earnings(q, fail, fail)[0] == server.handle_insiders(q, fail)[0] == server.handle_brief(q, fail, fail, fail)[0] == 400
+    assert all(v is None for v in server.handle_prices("tickers=" + quote(ticker), fail)[1].values())
+
+
+def test_a_price_feed_that_answers_in_html_is_an_outage_not_a_bad_request():
+    import server
+
+    def html(t):
+        raise requests.JSONDecodeError("Expecting value", "<html>", 0)
+    company = lambda t: ("Test Co", _facts())
+    for status, body in (server.handle_stock("ticker=TST", company, html), server.handle_query("ticker=TST", company, html)):
+        assert status == 502 and "Expecting value" not in body["error"]
+    # without the weekly prices everything but the small chart still shows
+    status, body = server.handle_stock("ticker=TST", company, lambda t: (50.0, "now"), html)
+    assert status == 200 and body["closes"] == {}
+
+
+def test_extreme_numbers_get_a_message():
+    import server
+    company = lambda t: ("Test Co", {"us-gaap": BASE_GAAP | {"WeightedAverageNumberOfDilutedSharesOutstanding": _fy_shares(10)}, "dei": {}})
+    status, body = server.handle_query("ticker=TST&price=50&growth=1e300&discount=0.09", company)
+    assert status == 400 and "extreme" in body["error"]
+
+
+def test_finnhub_gives_the_price_when_yahoo_refuses(monkeypatch):
+    import price
+
+    class Reply:
+        def __init__(self, status, body):
+            self.status_code, self.body = status, body
+
+        def raise_for_status(self):
+            if self.status_code >= 400:
+                raise requests.HTTPError(str(self.status_code))
+
+        def json(self):
+            return self.body
+    asked = []
+
+    def get(url, params=None, **kw):
+        asked.append((url, params))
+        return Reply(200, {"c": 261.74, "t": 1766780000}) if "finnhub" in url else Reply(429, {})
+    monkeypatch.setattr(price.requests, "get", get)
+    with pytest.raises(requests.HTTPError):
+        price.fetch_price("BRK-B")
+    monkeypatch.setenv("FINNHUB_API_KEY", "x")
+    assert price.fetch_price("BRK-B") == (261.74, "2025-12-26 20:13 UTC") and asked[-1][1] == {"symbol": "BRK.B"}
+    assert price.parse_finnhub_quote({"c": 0, "t": 0}) is None
+
+
+def test_sec_requests_are_spaced_out(monkeypatch):
+    import time
+    from concurrent.futures import ThreadPoolExecutor
+    import edgar
+    at = []
+
+    class Reply:
+        def raise_for_status(self): pass
+    monkeypatch.setattr(edgar.requests, "get", lambda *a, **k: at.append(time.monotonic()) or Reply())
+    with ThreadPoolExecutor(6) as pool:
+        list(pool.map(edgar.sec_get, ["u"] * 6))
+    assert max(at) - min(at) > 0.55  # eight a second
+
+
+def test_slimmed_facts_keep_everything_the_app_reads():
+    from edgar import slim
+    row = {"start": "2025-01-01", "end": "2025-12-31", "val": 5, "form": "10-K", "filed": "2026-02-01", "accn": "a", "fy": 2025, "frame": "CY2025"}
+    facts = {"us-gaap": {"Revenues": {"label": "Revenue", "units": {"USD": [row]}}}, "srt": {}}
+    assert slim(facts) == {"us-gaap": {"Revenues": {"units": {"USD": [{k: row[k] for k in ("start", "end", "val", "form", "filed")}]}}}}
+
+
+def test_the_host_file_sets_what_the_server_needs():
+    from pathlib import Path
+    text = Path(__file__).with_name("render.yaml").read_text(encoding="utf-8")
+    assert "healthCheckPath: /healthz" in text and "key: ACCESS_KEY" in text and "key: BIND_HOST" in text
+    assert "mountPath: /var/data" in text and "key: DATA_DIR\n        value: /var/data" in text

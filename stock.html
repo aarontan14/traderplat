@@ -91,6 +91,7 @@
   #candles { height: 380px; }
   .title { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
   .watch { position: relative; font-size: 13px; }
+  [data-role="guest"] .watch { display: none; }  /* guests can't change the lists */
   .watch summary { list-style: none; cursor: pointer; color: var(--ink); background: var(--surface);
                    border: 1px solid var(--border); border-radius: 6px; padding: 4px 10px; font-weight: 500; }
   .watch summary::-webkit-details-marker { display: none; }
@@ -211,7 +212,7 @@ async function load() {
     if (!r.ok) { $("error").textContent = d.error; $("error").hidden = false; $("results").hidden = true; return; }
     data = d; render(); loadBrief(ticker, mine); loadCandles(ticker, mine); watchMenu(ticker); loadInsiders(ticker, mine);
   } catch {
-    if (mine === seq) { $("error").textContent = "Couldn't reach the local server."; $("error").hidden = false; }
+    if (mine === seq) { $("error").textContent = "Couldn't reach the server. Try again in a minute."; $("error").hidden = false; }
   }
 }
 
@@ -388,7 +389,7 @@ async function loadBrief(ticker, mine) {
     $("brief-meta").innerHTML = `Written by ${d.provider === "gemini" ? "Gemini" : "Claude"} from <a href="${esc(d.url)}" target="_blank" rel="noopener">${esc(d.name)}'s 10-K filed ${d.filed}</a>. Numbered quotes below are the passages each claim rests on.` +
       (d.note ? `<br>${esc(d.note)}` : "");
   } catch {
-    if (mine === seq) $("brief-meta").textContent = "Couldn't reach the local server.";
+    if (mine === seq) $("brief-meta").textContent = "Couldn't reach the server. Try again in a minute.";
   }
 }
 
@@ -508,7 +509,9 @@ async function loadCandles(ticker, mine) {
   if (!priceChart) makeChart();
   candles = [];
   $("legend").textContent = "Loading daily prices…";
-  const r = await fetch("/api/candles?" + new URLSearchParams({ ticker })), d = await r.json();
+  let r, d;
+  try { r = await fetch("/api/candles?" + new URLSearchParams({ ticker })); d = await r.json(); }
+  catch { if (mine === seq) $("legend").textContent = "Couldn't reach the server. Try again in a minute."; return; }
   if (mine !== seq) return;
   if (!r.ok) { $("legend").textContent = d.error; return; }
   candles = d.candles;

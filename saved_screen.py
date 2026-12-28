@@ -10,8 +10,10 @@ import threading
 import time
 from pathlib import Path
 
+import storage
+
 HERE = Path(__file__).parent
-PATH = HERE / "screen.json"
+PATH = storage.FOLDER / "screen.json"
 FRESH, USABLE = 12 * 3600, 7 * 86400
 
 

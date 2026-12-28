@@ -78,7 +78,7 @@
 <body>
 <main>
   <h1>Insights</h1>
-  <p class="sub">Your watchlists and stocks grouped by theme. Financials from SEC filings, prices from Yahoo Finance. Not investment advice.</p>
+  <p class="sub" id="sub">Your watchlists and stocks grouped by theme. Financials from SEC filings, prices from Yahoo Finance. Not investment advice.</p>
   <nav><a class="on" href="/insights">Insights</a><a href="/screener">Screener</a><a href="/earnings">Earnings</a><a href="/stock">Analysis</a><a href="/compare">Compare</a><a href="/">Valuation (DCF)</a></nav>
   <div class="themes" id="themes" role="group" aria-label="Theme"></div>
   <form class="tools" id="tools" hidden>
@@ -108,7 +108,8 @@ const times = v => v == null || v <= 0 ? "—" : v.toFixed(1) + "×";
 
 function load(ticker) {
   return cache[ticker] ??= fetch("/api/stock?ticker=" + ticker)
-    .then(r => r.json()).then(d => { if (d.error) throw new Error(d.error); return d; });
+    .then(r => r.json()).then(d => { if (d.error) throw new Error(d.error); return d; })
+    .catch(e => { delete cache[ticker]; throw e; });  // so coming back to the list tries again
 }
 
 function value(ticker, price) {
@@ -139,7 +140,7 @@ function spark(closes) {
   const dates = Object.keys(closes).sort().slice(-52), v = dates.map(d => closes[d]);
   const lo = Math.min(...v), hi = Math.max(...v), W = 300, H = 56;
   const x = i => i / (v.length - 1) * W, y = p => H - 2 - (p - lo) / (hi - lo || 1) * (H - 4);
-  const line = v.map((p, i) => `${i ? "L" : "M"}${x(i).toFixed(1)},${y(p).toFixed(1)}`).join("");
+  const line = v.length < 2 ? "" : v.map((p, i) => `${i ? "L" : "M"}${x(i).toFixed(1)},${y(p).toFixed(1)}`).join("");
   return {dates, v, svg: `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" aria-hidden="true">
     <path d="${line}" fill="none" stroke="var(--s1)" stroke-width="2" vector-effect="non-scaling-stroke"/>
     <circle r="4" fill="var(--s1)" stroke="var(--surface)" stroke-width="2" style="display:none"/></svg>`};
@@ -156,7 +157,7 @@ function card(t, d, own) {
     ${sp.svg}
     <dl><div><dt>P/E</dt><dd>${times(s.pe)}</dd></div><div><dt>FCF yield</dt><dd>${pct(s.fcf_yield)}</dd></div>
         <div><dt>Revenue YoY</dt><dd>${pct(s.revenue_growth)}</dd></div></dl>`;
-  hover(el.querySelector("svg"), sp);
+  if (sp.v.length > 1) hover(el.querySelector("svg"), sp);
   if (own) fair(el, t, d.price);
   return el;
 }
@@ -228,7 +229,7 @@ function chips() {
   };
   const sep = document.createElement("span");
   sep.className = "sep"; sep.setAttribute("aria-hidden", "true");
-  bar.append(sep);
+  if (bar.children.length) bar.append(sep);
   for (const name of Object.keys(THEMES)) chip(name, "theme", name);
 }
 
@@ -288,8 +289,10 @@ Promise.all([
 ]).then(([themes, lists]) => {
   THEMES = themes;
   const broken = lists.error;
+  if (document.documentElement.dataset.role === "guest") document.getElementById("sub").textContent =
+    "Stocks grouped by theme. Financials from SEC filings, prices from Yahoo Finance. Not investment advice.";
   LISTS = broken ? {} : lists;
-  canSave = !broken;
+  canSave = !broken && document.documentElement.dataset.role !== "guest";  // guests come in by the share link: they can look, not change
   const q = new URLSearchParams(location.search), list = q.get("list"), theme = q.get("theme");
   if (LISTS[list]) show("list", list);
   else if (THEMES[theme]) show("theme", theme);

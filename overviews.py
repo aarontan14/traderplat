@@ -7,7 +7,9 @@ import os
 import threading
 from pathlib import Path
 
-FOLDER = Path(__file__).with_name("overviews")
+import storage
+
+FOLDER = storage.FOLDER / "overviews"
 SECTIONS = ("overview", "bull", "bear")
 _lock = threading.Lock()  # Windows won't replace a file while another request is reading it
 

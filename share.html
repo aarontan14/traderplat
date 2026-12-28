@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex">
+<title>Share</title>
+<style>
+  :root { color-scheme: light dark; --page: #f9f9f7; --surface: #fcfcfb; --ink: #0b0b0b; --ink-2: #52514e; --border: rgba(11,11,11,.14); --accent: #2a78d6; --bad: #b3261e; }
+  @media (prefers-color-scheme: dark) { :root { --page: #0d0d0d; --surface: #1a1a19; --ink: #fff; --ink-2: #c3c2b7; --border: rgba(255,255,255,.16); --accent: #3987e5; --bad: #f2867e; } }
+  * { box-sizing: border-box; }
+  body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: var(--page); color: var(--ink); font: 16px/1.5 system-ui, sans-serif; }
+  main { width: min(420px, 100% - 32px); padding: 24px; background: var(--surface); border: 1px solid var(--border); border-radius: 12px; }
+  h1 { margin: 0 0 8px; font-size: 20px; }
+  p { margin: 0 0 16px; color: var(--ink-2); }
+  label { display: block; margin-bottom: 4px; font-size: 14px; }
+  input { width: 100%; padding: 10px; font: inherit; color: var(--ink); background: var(--page); border: 1px solid var(--border); border-radius: 8px; }
+  button { margin-top: 12px; padding: 10px 16px; font: inherit; color: #fff; background: var(--accent); border: 0; border-radius: 8px; cursor: pointer; }
+  input { font-size: 14px; }
+  .plain { color: var(--ink); background: none; border: 1px solid var(--border); }
+  a { color: var(--accent); }
+  #error { margin: 12px 0; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Share this app</h1>
+  <p>Anyone with this link can look at every page and ask the AI questions, up to a shared daily limit. They don't see your watchlists and can't change anything.</p>
+  <label for="link">Guest link</label>
+  <input id="link" readonly>
+  <button type="button" id="copy">Copy link</button>
+  <button type="button" id="replace" class="plain">Replace link</button>
+  <p id="error" role="status"></p>
+  <p><a href="/insights">Back to the app</a></p>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+async function get(replace) {
+  try {
+    const r = await fetch("/api/share", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ replace }) });
+    const d = await r.json();
+    if (!r.ok) throw new Error(d.error);
+    $("link").value = `${location.origin}/open#${d.code}`;
+    return true;
+  } catch (e) { $("error").textContent = e.message; }
+}
+$("copy").addEventListener("click", async () => {
+  $("link").select();
+  try { await navigator.clipboard.writeText($("link").value); $("error").textContent = "Copied."; }
+  catch { $("error").textContent = "Couldn't copy it. The link is selected, so copy it by hand."; }
+});
+$("replace").addEventListener("click", async () => {
+  if (confirm("Make a new link? The old one stops working for everyone who has it.") && await get(true)) $("error").textContent = "This is a new link. The old one no longer works.";
+});
+get(false);
+</script>
+</body>
+</html>
