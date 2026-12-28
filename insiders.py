@@ -8,18 +8,17 @@ from datetime import date, timedelta
 
 import requests
 
-from edgar import HEADERS
+from edgar import sec_get
+from recent import Recent
 
 ACTIONS = {"P": "bought", "S": "sold"}
 DAYS = 180
 LIMIT = 100  # filings read per company; each is its own request
-_parsed: dict[str, dict] = {}  # XML address -> parsed filing; a filing never changes once it's filed
+_parsed = Recent(3000, float("inf"))  # XML address -> parsed filing; a filing never changes once it's filed
 
 
 def fetch_xml(url: str) -> bytes:
-    r = requests.get(url, headers=HEADERS, timeout=20)
-    r.raise_for_status()
-    return r.content
+    return sec_get(url).content
 
 
 def _yes(node, path: str) -> bool:
@@ -94,12 +93,10 @@ def insider_trades(cik: int, recent: dict, today: date, get=fetch_xml, limit: in
         folder = f"https://www.sec.gov/Archives/edgar/data/{cik}/{acc.replace('-', '')}/"
         url = folder + doc.split("/")[-1]  # primaryDocument is the styled HTML view; the XML is one folder up
         try:
-            if url not in _parsed:
-                _parsed[url] = parse_form4(get(url))
+            return _parsed.fetch(url, lambda: parse_form4(get(url))), folder + doc
         except (requests.RequestException, ET.ParseError, ValueError):
             return None
-        return _parsed[url], folder + doc
-    with ThreadPoolExecutor(4) as pool:  # SEC allows 10 requests a second
+    with ThreadPoolExecutor(4) as pool:
         got = list(pool.map(read, rows[:limit]))
     # A company's list also holds Form 4s it filed itself, as a large owner of another company.
     own = [g for g in got if g and g[0]["issuer"] == cik]

@@ -11,3 +11,5 @@ overviews/
 eval-results*.json
 screen.json
 screen.json.tmp
+share.json
+share.json.tmp

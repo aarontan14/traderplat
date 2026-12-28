@@ -159,7 +159,9 @@ document.getElementById("reset").addEventListener("click", () => {
 });
 
 (async () => {
-  const r = await fetch("/api/screen"), body = await r.json();
+  let r, body;
+  try { r = await fetch("/api/screen"); body = await r.json(); }
+  catch { document.getElementById("count").textContent = "Couldn't reach the server. Reload the page in a minute."; return; }
   if (!r.ok) { document.getElementById("count").textContent = body.error; return; }
   all = body.rows;
   const q = body.balance_date.match(/CY(\d{4})Q(\d)/);

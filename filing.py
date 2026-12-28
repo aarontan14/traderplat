@@ -7,9 +7,8 @@ import re
 from html.parser import HTMLParser
 
 import anthropic
-import requests
 
-from edgar import HEADERS, fetch_submissions
+from edgar import fetch_submissions, sec_get
 
 MODEL = "claude-opus-5-5"
 # Flash-Lite: free-tier, answers a whole 10-K in ~15 s. gemini-3.8-flash writes a little better but is often
@@ -33,7 +32,7 @@ def find_10k(name: str, cik: int, recent: dict) -> dict:
 def latest_10k(ticker: str) -> dict:
     """Name, filing date, URL and plain text of the company's most recent 10-K."""
     found = find_10k(*fetch_submissions(ticker))
-    html = requests.get(found["url"], headers=HEADERS, timeout=30).text
+    html = sec_get(found["url"], timeout=30).text
     return {**found, "text": html_to_text(html)}
 
 

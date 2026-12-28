@@ -169,7 +169,7 @@ function update() {
     if (threadTicker && threadTicker !== ticker) clearThread();  // the answers were about another company
     render(data);
   };
-  fetch("/api/dcf?" + q).then(r => r.json()).then(show, () => show({ error: "The local server didn't answer. Is server.py running?" }));
+  fetch("/api/dcf?" + q).then(r => r.json()).then(show, () => show({ error: "Couldn't reach the server. Try again in a minute." }));
 }
 
 function render(d) {
@@ -338,7 +338,7 @@ askForm.addEventListener("submit", async e => {
     $("ask-clear").hidden = false;
     $("ask-meta").innerHTML = `From <a href="${esc(d.url)}" target="_blank" rel="noopener">${esc(d.name)} 10-K filed ${d.filed}</a>. Not investment advice.`;
   } catch {
-    if (mine === askSeq) $("ask-meta").textContent = "Couldn't reach the local server.";
+    if (mine === askSeq) $("ask-meta").textContent = "Couldn't reach the server. Try again in a minute.";
   } finally {
     if (mine === askSeq) button.disabled = false;
   }

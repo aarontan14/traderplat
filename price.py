@@ -1,6 +1,7 @@
 """Market data: share prices from Yahoo Finance's chart endpoint, the 10-year yield from the US Treasury."""
 import csv
 import io
+import os
 from datetime import datetime, timezone
 from fractions import Fraction
 
@@ -11,23 +12,51 @@ import requests
 URL = "https://query1.finance.yahoo.com/v8/finance/chart/{}?range=1d&interval=1d"
 
 
+FINNHUB_QUOTE = "https://finnhub.io/api/v1/quote"
+
+
+def _yahoo(ticker: str, query: str = "range=1d&interval=1d") -> dict:
+    """Yahoo's answer. It writes share classes with a dash: BRK.B -> BRK-B. An unknown ticker's 404 still has an answer in
+    it, which the parsers explain; a refusal (429) or a fault there is an error."""
+    url = URL.replace("range=1d&interval=1d", query).format(ticker.upper().replace(".", "-"))
+    r = requests.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=10)
+    if r.status_code in (401, 403, 429) or r.status_code >= 500:
+        r.raise_for_status()
+    return r.json()
+
+
 def fetch_price(ticker: str) -> tuple[float, str]:
-    """(price, 'as of' time in UTC). Yahoo writes share classes with a dash: BRK.B -> BRK-B."""
-    r = requests.get(URL.format(ticker.upper().replace(".", "-")), headers={"User-Agent": "Mozilla/5.0"}, timeout=10)
-    return parse_quote(r.json())
+    """(price, 'as of' time in UTC), from Finnhub if Yahoo can't be reached and there's a Finnhub key: Yahoo turns some
+    hosting companies' servers away."""
+    try:
+        return parse_quote(_yahoo(ticker))
+    except requests.RequestException:
+        key = os.environ.get("FINNHUB_API_KEY")
+        if not key:
+            raise
+        r = requests.get(FINNHUB_QUOTE, params={"symbol": ticker.upper().replace("-", ".")}, headers={"X-Finnhub-Token": key}, timeout=10)
+        r.raise_for_status()
+        quote = parse_finnhub_quote(r.json())
+        if not quote:
+            raise
+        return quote
+
+
+def parse_finnhub_quote(body: dict) -> tuple[float, str] | None:
+    """(price, when), or None: for a ticker it doesn't know, Finnhub answers with zeros."""
+    price, at = body.get("c"), body.get("t")
+    return (price, datetime.fromtimestamp(at, timezone.utc).strftime("%Y-%m-%d %H:%M UTC")) if price and at else None
 
 
 def fetch_quote(ticker: str) -> tuple[float, str, list[tuple[str, float]]]:
     """fetch_price, with the past year's splits from the same request."""
-    url = URL.replace("range=1d&interval=1d", "range=1y&interval=1mo&events=split").format(ticker.upper().replace(".", "-"))
-    body = requests.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=10).json()
+    body = _yahoo(ticker, "range=1y&interval=1mo&events=split")
     return *parse_quote(body), parse_splits(body)[0]
 
 
 def fetch_splits(ticker: str) -> tuple[list[tuple[str, float]], list[str]]:
     """Every stock split, and the dates of spin-offs, oldest first."""
-    url = URL.replace("range=1d&interval=1d", "range=max&interval=3mo&events=split").format(ticker.upper().replace(".", "-"))
-    return parse_splits(requests.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=10).json())
+    return parse_splits(_yahoo(ticker, "range=max&interval=3mo&events=split"))
 
 
 def parse_splits(body: dict) -> tuple[list[tuple[str, float]], list[str]]:
@@ -61,8 +90,7 @@ def parse_quote(body: dict) -> tuple[float, str]:
 
 def fetch_weekly_closes(ticker: str) -> dict[str, float]:
     """Two years of weekly closes adjusted for dividends and splits, keyed by date (for beta)."""
-    url = URL.replace("range=1d&interval=1d", "range=2y&interval=1wk").format(ticker.upper().replace(".", "-"))
-    result = requests.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=10).json()["chart"]["result"][0]
+    result = _yahoo(ticker, "range=2y&interval=1wk")["chart"]["result"][0]
     closes = result["indicators"]["adjclose"][0]["adjclose"]
     return {datetime.fromtimestamp(t, timezone.utc).strftime("%Y-%m-%d"): c
             for t, c in zip(result["timestamp"], closes) if c is not None}
@@ -70,8 +98,7 @@ def fetch_weekly_closes(ticker: str) -> dict[str, float]:
 
 def fetch_daily(ticker: str) -> list[dict]:
     """Five years of daily candles. Yahoo adjusts these for splits but not dividends, as charts usually show."""
-    url = URL.replace("range=1d", "range=5y").format(ticker.upper().replace(".", "-"))
-    return parse_daily(requests.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=10).json())
+    return parse_daily(_yahoo(ticker, "range=5y&interval=1d"))
 
 
 def parse_daily(body: dict) -> list[dict]:

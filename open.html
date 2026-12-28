@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex">
+<title>Stock research</title>
+<style>
+  :root { color-scheme: light dark; --page: #f9f9f7; --surface: #fcfcfb; --ink: #0b0b0b; --ink-2: #52514e; --border: rgba(11,11,11,.14); --accent: #2a78d6; --bad: #b3261e; }
+  @media (prefers-color-scheme: dark) { :root { --page: #0d0d0d; --surface: #1a1a19; --ink: #fff; --ink-2: #c3c2b7; --border: rgba(255,255,255,.16); --accent: #3987e5; --bad: #f2867e; } }
+  * { box-sizing: border-box; }
+  body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: var(--page); color: var(--ink); font: 16px/1.5 system-ui, sans-serif; }
+  main { width: min(420px, 100% - 32px); padding: 24px; background: var(--surface); border: 1px solid var(--border); border-radius: 12px; }
+  h1 { margin: 0 0 8px; font-size: 20px; }
+  p { margin: 0 0 16px; color: var(--ink-2); }
+  label { display: block; margin-bottom: 4px; font-size: 14px; }
+  input { width: 100%; padding: 10px; font: inherit; color: var(--ink); background: var(--page); border: 1px solid var(--border); border-radius: 8px; }
+  button { margin-top: 12px; padding: 10px 16px; font: inherit; color: #fff; background: var(--accent); border: 0; border-radius: 8px; cursor: pointer; }
+  #error { margin: 12px 0 0; color: var(--bad); }
+</style>
+</head>
+<body>
+<main>
+  <h1>Stock research</h1>
+  <p id="status">This app is private. Open it with the link you were given.</p>
+  <form id="form">
+    <label for="key">Owner's key</label>
+    <input id="key" type="password" autocomplete="current-password" required>
+    <button type="submit">Open</button>
+  </form>
+  <p id="error" role="alert"></p>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+async function open_(code, failed) {
+  $("error").textContent = "";
+  try {
+    const r = await fetch("/api/open", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ code }) });
+    if (r.ok) return location.replace("/insights");
+    $("error").textContent = r.status === 401 ? failed : (await r.json()).error;
+  } catch { $("error").textContent = "Couldn't reach the server. Try again in a minute."; }
+}
+$("form").addEventListener("submit", e => { e.preventDefault(); open_($("key").value, "That isn't the owner's key."); });
+function fromLink() {  // the link's secret comes after the #, which is never sent to a server on its own
+  const code = location.hash.slice(1);
+  if (!code) return;
+  history.replaceState(null, "", "/open");
+  open_(code, "This link no longer works. Ask for a new one.");
+}
+addEventListener("hashchange", fromLink);
+fromLink();
+</script>
+</body>
+</html>

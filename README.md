@@ -103,6 +103,10 @@ Optional settings, as environment variables:
 | `FINNHUB_API_KEY` | Upcoming earnings dates and analyst EPS forecasts from Finnhub (free plan). Without it, dates are estimated from filings. |
 | `SEC_USER_AGENT` | The SEC asks clients to identify themselves: `"your-app your@email"`. |
 
+| `DATA_DIR` | Where watchlists, AI overviews and the saved screen are kept. Defaults to the app's folder. |
+| `PORT` | Defaults to 8000. |
+| `BIND_HOST`, `ACCESS_KEY`, `AI_DAILY_LIMIT`, `GUEST_AI_DAILY_LIMIT` | For [putting it online](#putting-it-online). |
+
 There are command-line versions too:
 
 ```
@@ -111,6 +115,25 @@ python filing.py AAPL What drove services revenue?
 ```
 
 Run the tests with `python -m pytest`. They use fake clients and never call a paid API. GitHub runs them on every pull request, on Python 3.12 and 3.13.
+
+## Putting it online
+
+On your own computer only that computer can open the app. `render.yaml` puts it on [Render](https://render.com) with a public address, behind a key:
+
+1. In Render's dashboard, choose **New > Blueprint** and pick this repository. It uses a paid plan, because the free one has no permanent disk and would lose your watchlists.
+2. Fill in `GEMINI_API_KEY` and `SEC_USER_AGENT` when asked. `FINNHUB_API_KEY` is optional, but it gives the app a second source for prices.
+3. When it's running, copy `ACCESS_KEY` from the service's **Environment** page. Open the app's address and enter it.
+4. Choose **Share this app** at the bottom of any page to get a guest link.
+
+Any other host works too, if it runs Python and has a permanent disk. Set `BIND_HOST=0.0.0.0`, `DATA_DIR` to a folder on the disk, and `ACCESS_KEY` to a long random text. Without a key of at least 20 characters the server refuses to start.
+
+| | Owner | Guest | Anyone else |
+|---|---|---|---|
+| Look at the pages | Yes | Yes | No |
+| Watchlists | See and change | Hidden | No |
+| AI questions and new overviews a day | 200 in all (`AI_DAILY_LIMIT`) | 50 of those, shared (`GUEST_AI_DAILY_LIMIT`) | No |
+
+**Replace link** on the Share page shuts out everyone who used the old one. Changing `ACCESS_KEY` shuts out everyone, you included.
 
 ## How it works, and why
 
@@ -177,7 +200,7 @@ An overview takes up to a minute and, with Claude, about $0.30, so each one is s
 
 ### Insider trades from Form 4
 
-Each Form 4 is a small XML file, read once and kept until the server restarts. Only purchases and sales (codes P and S) are listed. Most other lines are stock grants, option exercises and shares withheld for tax, which say little about what the person thinks of the price, so they're only counted. The many price lines of one order are added into one row per day and share class, with the average price. A trade whose price is only in a footnote shows no value, and the page says it's left out of the totals. Form 4s that the company filed about *other* companies' shares are skipped.
+Each Form 4 is a small XML file, read once and then kept in memory. Only purchases and sales (codes P and S) are listed. Most other lines are stock grants, option exercises and shares withheld for tax, which say little about what the person thinks of the price, so they're only counted. The many price lines of one order are added into one row per day and share class, with the average price. A trade whose price is only in a footnote shows no value, and the page says it's left out of the totals. Form 4s that the company filed about *other* companies' shares are skipped.
 
 ### Value estimates on watchlist cards
 
@@ -186,6 +209,14 @@ Each watchlist card shows the base case from the cash flow model and the bear-to
 ### Comparing companies
 
 A $90 stock and a $1,000 stock can't share a price axis, so the Compare chart shows each one's change since the same week, dividends included. It uses only weeks that every company has, so a recent listing shortens all the lines instead of joining late at 0%. The table doesn't mark a "best" figure: a low P/E or high debt can be good or bad depending on the business. Fiscal quarters end on different dates, so one row says when each company's latest one ended.
+
+### A key and a link, not user accounts
+
+One person owns this app and shows it to a few others, so accounts, passwords and a database would be more to get wrong than they're worth. The owner has a key and guests have a link. Both set a signed cookie, so the server stores no sessions, only which guest link is current. The link's secret sits after the `#`, which browsers don't send, so it isn't in the host's logs and chat apps that preview links don't use it. The server checks every request; hiding buttons from guests is only tidiness.
+
+### Caches with limits
+
+A server that runs for months can't keep everything it has read, and shouldn't show what it read last quarter. `recent.py` limits each cache by size and age, fetches a value once when several visitors want it together, and falls back on the last value if the source is down. With 50 companies requested at once, the server used 340 MB, which fits the smallest paid plan (512 MB). All requests to the SEC go through one queue at eight a second, because it blocks clients that make more than ten.
 
 ### Watchlists in a file, saved whole
 
@@ -208,6 +239,8 @@ Watchlists live in `watchlists.json` beside the app, not in the browser. They su
 - ExxonMobil's new holding company hasn't filed an annual report yet, so its trailing figures are blank until it does.
 - Upcoming earnings dates are estimates unless Finnhub has what looks like an announced date. The page marks which is which.
 - Prices come from an unofficial Yahoo Finance endpoint, which can change without notice.
+- When the app runs on a hosting company's server, Yahoo may turn it away, as it does some shared addresses. Current prices then come from Finnhub, if there's a key, but price charts and the Screener's prices stay blank, and valuations use a 9% discount rate.
+- The daily AI limits are counted in memory, so a restart starts them again.
 - Insider trades cover shares, not options, and leave out amended filings (4/A), so a corrected trade shows as first filed. A company with more than 100 Form 4s in 180 days shows the latest 100, and the page says so.
 - The theme list is fixed, in `themes.json`.
 - A filing chat remembers its last six questions, until you change company or reload the page.
@@ -218,6 +251,9 @@ Watchlists live in `watchlists.json` beside the app, not in the browser. They su
 | File | Contents |
 |---|---|
 | `server.py` | Web server, routes and caching |
+| `access.py`, `open.html`, `share.html` | The owner's key, the guest link and daily AI limits, for when the app is online |
+| `recent.py`, `storage.py` | Caches with size and age limits, and where files are kept |
+| `render.yaml` | Settings for putting it on Render |
 | `edgar.py` | SEC EDGAR: ticker lookup, financial facts, filing lists, cash and debt |
 | `stock.py` | Quarterly, trailing and annual series, and the ratio summary |
 | `screener.py` | Whole-market screen from SEC frames |

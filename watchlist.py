@@ -5,10 +5,14 @@ browser, and it can be read, backed up or edited by hand. It's in .gitignore, so
 import json
 import os
 import re
+import threading
 from pathlib import Path
 
-PATH = Path(__file__).with_name("watchlists.json")
+import storage
+
+PATH = storage.FOLDER / "watchlists.json"
 TICKER = re.compile(r"[A-Z][A-Z0-9.\-]{0,9}")  # tickers go into URLs, so nothing else is let in
+_lock = threading.Lock()
 MAX_LISTS, MAX_TICKERS, MAX_NAME = 20, 50, 40  # a list of 50 already means 50 SEC and price requests
 
 
@@ -56,7 +60,8 @@ def load(path: Path = PATH) -> dict[str, list[str]]:
 def save(data, path: Path = PATH) -> dict[str, list[str]]:
     """Replace every list at once. Written to a temporary file, then swapped in, so a crash can't leave half a file."""
     lists = clean(data)
-    tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(lists, indent=2), encoding="utf-8")
-    os.replace(tmp, path)
+    with _lock:  # two saves at once would share the temporary file
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(lists, indent=2), encoding="utf-8")
+        os.replace(tmp, path)
     return lists

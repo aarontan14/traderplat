@@ -1,0 +1,35 @@
+# Puts the app on Render: in its dashboard, choose New > Blueprint and pick this repository. It asks for the values marked
+# `sync: false`. See "Putting it online" in README.md.
+services:
+  - type: web
+    name: stock-research
+    runtime: python
+    plan: starter  # the free plan has no disk, so watchlists would be lost each time it goes to sleep
+    buildCommand: pip install -r requirements.txt
+    startCommand: python server.py
+    healthCheckPath: /healthz
+    disk:
+      name: data
+      mountPath: /var/data
+      sizeGB: 1
+    envVars:
+      - key: BIND_HOST
+        value: 0.0.0.0
+      - key: DATA_DIR
+        value: /var/data
+      - key: PYTHON_VERSION
+        value: 3.13.9
+      - key: PYTHONUNBUFFERED
+        value: "1"
+      - key: MALLOC_ARENA_MAX  # keeps memory use down when many requests come at once
+        value: "2"
+      - key: ACCESS_KEY  # Render makes this up. It's the owner's key: copy it from the service's Environment page
+        generateValue: true
+      - key: LLM_PROVIDER
+        value: gemini
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: SEC_USER_AGENT  # "your-app your@email"
+        sync: false
+      - key: FINNHUB_API_KEY  # optional, but prices then still work if Yahoo turns the server away
+        sync: false
